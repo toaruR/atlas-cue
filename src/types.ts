@@ -1,0 +1,55 @@
+export type Source = 'codex' | 'claude';
+
+export type ProjectDraft = {
+  name: string;
+  path: string;
+  purpose: string;
+  goal: string;
+  progress: string;
+  nextStep: string;
+  links: string;
+};
+
+export type Project = ProjectDraft & {
+  id: string;
+  sources: Source[];
+  updatedAt: number;
+  lastActivity: number | null;
+};
+
+export type SetupCommand = {
+  id: string;
+  label: string;
+  program: string;
+  workingDirectory: string;
+  args: string[];
+};
+
+export type SetupSelection = { initializeGit: boolean; commandIds: string[] };
+
+export type SetupStep = {
+  commandId: string | null;
+  label: string;
+  status: 'succeeded' | 'already_present' | 'failed' | 'pending';
+  detail: string | null;
+};
+
+export type Creation = { projectId: string; steps: SetupStep[] };
+
+export type Dashboard = {
+  projects: Project[];
+  setupCommands: SetupCommand[];
+  scanRoot: string | null;
+  lastScan: number | null;
+  lookbackDays: number;
+};
+
+export type ScanReport = {
+  added: number;
+  detected: number;
+  unavailableSources: number;
+};
+
+export const emptyDraft: ProjectDraft = {
+  name: '', path: '', purpose: '', goal: '', progress: '', nextStep: '', links: '',
+};
