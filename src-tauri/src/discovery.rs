@@ -1,10 +1,16 @@
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use lens_core::{
     default_sources,
-    model::{Agent, SessionKind, SourceState},
-    project::{display_path, ProjectResolver},
+    model::{Agent, SessionKind, Snapshot, SourceState, UnifiedSession},
+    project::display_path,
     Engine, SourceConfig,
 };
 
@@ -31,11 +37,8 @@ pub fn local_sources() -> Vec<SourceConfig> {
         .collect()
 }
 
-pub fn scan(sources: Vec<SourceConfig>, root: Option<&Path>) -> Discovery {
-    let mut engine = Engine::new(sources).with_max_age(Duration::from_secs(LOOKBACK_DAYS * 86400));
-    engine.rescan();
-    engine.process_all();
-    let snapshot = engine.snapshot(Utc::now());
+pub fn scan(sources: Vec<SourceConfig>, root: Option<&Path>, registered: &[String]) -> Discovery {
+    let snapshot = refresh_sessions(&mut recent_engine(sources));
     let unavailable_sources = snapshot
         .sources
         .iter()
@@ -43,13 +46,27 @@ pub fn scan(sources: Vec<SourceConfig>, root: Option<&Path>) -> Discovery {
         .count();
 
     let mut folders = BTreeMap::new();
-    let mut resolver = ProjectResolver::default();
-    for session in snapshot.sessions {
-        if session.hierarchy.parent_uid.is_some()
-            || session.hierarchy.kind == SessionKind::Automated
-        {
-            continue;
-        }
+    let mut resolver = FolderResolver::default();
+    let sessions: Vec<_> = snapshot
+        .sessions
+        .iter()
+        .filter(|s| is_project_session(s))
+        .collect();
+    let mut wrappers = resolver.wrappers(registered.iter().map(String::as_str));
+    wrappers.extend(
+        resolver.wrappers(
+            sessions
+                .iter()
+                .flat_map(|session| session.raw_paths.iter().map(String::as_str))
+                .filter(|path| {
+                    root.is_none_or(|scope| {
+                        display_path(path)
+                            .is_some_and(|path| path_has_prefix(Path::new(&path), scope))
+                    })
+                }),
+        ),
+    );
+    for session in sessions {
         let agent = match session.agent {
             Agent::Codex => "codex",
             Agent::ClaudeCode => "claude",
@@ -61,8 +78,11 @@ pub fn scan(sources: Vec<SourceConfig>, root: Option<&Path>) -> Discovery {
             .as_deref()
             .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
             .map(|time| time.timestamp_millis());
-        for project in session.projects {
-            let Some((key, path, name)) = folder(&project.display_path, &mut resolver) else {
+        for raw_path in &session.raw_paths {
+            let Some(Folder {
+                key, path, name, ..
+            }) = resolver.working_folder(raw_path, &wrappers)
+            else {
                 continue;
             };
             if root.is_some_and(|scope| !path_has_prefix(Path::new(&path), scope)) {
@@ -84,17 +104,189 @@ pub fn scan(sources: Vec<SourceConfig>, root: Option<&Path>) -> Discovery {
     }
 }
 
-pub fn folder(path: &str, resolver: &mut ProjectResolver) -> Option<(String, String, String)> {
-    let path = Path::new(path);
+pub fn recent_engine(sources: Vec<SourceConfig>) -> Engine {
+    Engine::new(sources).with_max_age(Duration::from_secs(LOOKBACK_DAYS * 86400))
+}
+
+pub fn refresh_sessions(engine: &mut Engine) -> Snapshot {
+    engine.rescan();
+    engine.process_all();
+    engine.snapshot(Utc::now())
+}
+
+pub fn is_project_session(session: &UnifiedSession) -> bool {
+    session.hierarchy.parent_uid.is_none() && session.hierarchy.kind != SessionKind::Automated
+}
+
+#[derive(Clone)]
+pub struct Folder {
+    pub key: String,
+    pub path: String,
+    pub name: String,
+    pub has_own_repo: bool,
+}
+
+#[derive(Default)]
+pub struct FolderResolver {
+    repositories: HashMap<PathBuf, bool>,
+    candidates: HashMap<PathBuf, Option<Folder>>,
+}
+
+impl FolderResolver {
+    pub fn candidate(&mut self, path: &str) -> Option<Folder> {
+        let path = PathBuf::from(canonical_working_directory(path)?);
+        self.candidate_at(&path)
+    }
+
+    fn candidate_at(&mut self, path: &Path) -> Option<Folder> {
+        if let Some(folder) = self.candidates.get(path) {
+            return folder.clone();
+        }
+        let has_own_repo = self.is_repository(path);
+        if !has_own_repo && git_directory(path).is_some() {
+            self.candidates.insert(path.to_owned(), None);
+            return None;
+        }
+        let has_child_repo = !has_own_repo
+            && fs::read_dir(path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| {
+                    entry.file_type().is_ok_and(|kind| kind.is_dir())
+                        && entry.file_name() != ".git"
+                        && self.is_repository(&entry.path())
+                });
+        let folder = (has_own_repo || has_child_repo).then(|| Folder {
+            key: folder_key(path),
+            path: path.to_string_lossy().into_owned(),
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            has_own_repo,
+        });
+        self.candidates.insert(path.to_owned(), folder.clone());
+        folder
+    }
+
+    pub fn wrappers<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
+        paths
+            .into_iter()
+            .filter_map(|path| self.candidate(path))
+            .filter(|folder| !folder.has_own_repo)
+            .map(|folder| folder.key)
+            .collect()
+    }
+
+    pub fn working_folder(&mut self, path: &str, wrappers: &HashSet<String>) -> Option<Folder> {
+        let path = PathBuf::from(canonical_working_directory(path)?);
+        if wrappers.contains(&folder_key(&path)) {
+            return self.candidate_at(&path);
+        }
+        if let Some(root) = path.ancestors().find(|dir| self.is_repository(dir)) {
+            let folder = root
+                .parent()
+                .filter(|parent| wrappers.contains(&folder_key(parent)))
+                .unwrap_or(root);
+            return self.candidate_at(folder);
+        }
+        self.candidate_at(&path)
+    }
+
+    fn is_repository(&mut self, path: &Path) -> bool {
+        *self
+            .repositories
+            .entry(path.to_owned())
+            .or_insert_with(|| git_directory(path).is_some() && !is_submodule(path))
+    }
+}
+
+pub fn folder_key(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.into_owned()
+    }
+}
+
+pub fn canonical_working_directory(raw: &str) -> Option<String> {
+    let display = display_path(raw)?;
+    let path = Path::new(&display);
     if !path.is_absolute() || !path.is_dir() {
         return None;
     }
     let canonical = canonical_directory(path)?;
-    let project = resolver.resolve(&canonical)?;
-    if Path::new(&project.display_path).parent().is_none() {
+    Path::new(&canonical).file_name()?;
+    Some(canonical)
+}
+
+fn git_directory(path: &Path) -> Option<PathBuf> {
+    let marker = path.join(".git");
+    let git_dir = if marker.is_dir() {
+        marker
+    } else if marker.is_file() {
+        let link = fs::read_to_string(marker).ok()?;
+        path.join(link.trim_end().strip_prefix("gitdir: ")?)
+    } else {
         return None;
+    };
+    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(link) => git_dir.join(link.trim_end()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+        Err(_) => return None,
+    };
+    (git_dir.join("HEAD").is_file() && common_dir.join("objects").is_dir()).then_some(git_dir)
+}
+
+fn is_submodule(path: &Path) -> bool {
+    let Some((parent, git_dir)) = path
+        .ancestors()
+        .skip(1)
+        .find_map(|dir| git_directory(dir).map(|git_dir| (dir, git_dir)))
+    else {
+        return false;
+    };
+    let relative = path.strip_prefix(parent).expect("parent is an ancestor");
+    let git_path = relative
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let result = crate::setup::git_command(parent)
+        .args([
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            &git_path,
+        ])
+        .stdin(Stdio::null())
+        .output();
+    match result {
+        Ok(output) if output.status.success() => {
+            output.stdout.split(|byte| *byte == 0).any(|entry| {
+                let Some((metadata, tracked_path)) = std::str::from_utf8(entry)
+                    .ok()
+                    .and_then(|text| text.split_once('\t'))
+                else {
+                    return false;
+                };
+                metadata.starts_with("160000 ")
+                    && folder_key(Path::new(tracked_path)) == folder_key(Path::new(&git_path))
+            })
+        }
+        // Modern submodules store their Git directory under the enclosing repository.
+        _ => git_directory(path)
+            .and_then(|dir| dir.canonicalize().ok())
+            .is_some_and(|dir| {
+                git_dir
+                    .join("modules")
+                    .canonicalize()
+                    .is_ok_and(|modules| dir.starts_with(modules))
+            }),
     }
-    Some((project.key, project.display_path, project.name))
 }
 
 pub fn canonical_directory(path: &Path) -> Option<String> {

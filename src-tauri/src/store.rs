@@ -1,13 +1,20 @@
-use std::{path::Path, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+};
 
 use chrono::Utc;
-use lens_core::project::ProjectResolver;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::discovery::{self, Observation};
 use crate::setup::{SetupCommand, KIT_DIRECTORY};
+use crate::snapshot;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
@@ -16,6 +23,7 @@ pub(crate) type Result<T> = std::result::Result<T, String>;
 pub struct ProjectDraft {
     pub name: String,
     pub path: String,
+    pub status: Option<ProjectStatus>,
     pub purpose: String,
     pub goal: String,
     pub progress: String,
@@ -23,7 +31,35 @@ pub struct ProjectDraft {
     pub links: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(usize)]
+pub enum ProjectStatus {
+    NotStarted = 0,
+    InProgress = 1,
+    Waiting = 2,
+    OnHold = 3,
+    Completed = 4,
+}
+
+impl ProjectStatus {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::NotStarted,
+        Self::InProgress,
+        Self::Waiting,
+        Self::OnHold,
+        Self::Completed,
+    ];
+
+    fn from_index(index: usize) -> rusqlite::Result<Self> {
+        Self::ALL
+            .get(index)
+            .copied()
+            .ok_or(rusqlite::Error::IntegralValueOutOfRange(12, index as i64))
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: String,
@@ -32,6 +68,67 @@ pub struct Project {
     pub sources: Vec<String>,
     pub updated_at: i64,
     pub last_activity: Option<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub context_sources: BTreeMap<ContextField, ContextSource>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContextField {
+    Purpose,
+    Goal,
+    Progress,
+    NextStep,
+}
+
+impl ContextField {
+    pub const ALL: [Self; 4] = [Self::Purpose, Self::Goal, Self::Progress, Self::NextStep];
+
+    pub fn value(self, draft: &ProjectDraft) -> &str {
+        match self {
+            Self::Purpose => &draft.purpose,
+            Self::Goal => &draft.goal,
+            Self::Progress => &draft.progress,
+            Self::NextStep => &draft.next_step,
+        }
+    }
+
+    fn set(self, draft: &mut ProjectDraft, value: String) {
+        match self {
+            Self::Purpose => draft.purpose = value,
+            Self::Goal => draft.goal = value,
+            Self::Progress => draft.progress = value,
+            Self::NextStep => draft.next_step = value,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSource {
+    pub sources: Vec<String>,
+    pub inferred_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suggestion {
+    pub value: String,
+    pub sources: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FillReport {
+    filled: Vec<ContextField>,
+    already_filled: Vec<ContextField>,
+    snapshot_updated: bool,
+}
+
+pub struct SaveReport {
+    pub project_id: String,
+    pub updated_at: i64,
+    pub snapshot_updated: bool,
 }
 
 #[derive(Serialize)]
@@ -42,13 +139,27 @@ pub struct Dashboard {
     pub scan_root: Option<String>,
     pub last_scan: Option<i64>,
     pub lookback_days: u64,
+    pub export_failed: bool,
 }
 
-pub struct Store(Mutex<Connection>);
+pub struct Store {
+    connection: Mutex<Connection>,
+    snapshot_path: PathBuf,
+    export_failed: AtomicBool,
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut conn = Connection::open(path).map_err(db_error)?;
+        Self::initialize(path, Connection::open(path).map_err(db_error)?)
+    }
+
+    pub fn open_existing(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(db_error)?;
+        Self::initialize(path, conn)
+    }
+
+    fn initialize(path: &Path, mut conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(db_error)?;
         conn.execute_batch(
@@ -87,56 +198,43 @@ impl Store {
             if cfg!(windows) && Path::new(KIT_DIRECTORY).join("install_kit.py").is_file() {
                 insert_setup_command(&tx, &SetupCommand::example())?;
             }
-            tx.pragma_update(None, "user_version", 1)
+        }
+        if version < 2 {
+            tx.execute(
+                "ALTER TABLE projects ADD COLUMN context_sources TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )
+            .map_err(db_error)?;
+            tx.pragma_update(None, "user_version", 2)
+                .map_err(db_error)?;
+        }
+        if version < 3 {
+            tx.execute(
+                "ALTER TABLE projects ADD COLUMN status INTEGER CHECK (status BETWEEN 0 AND 4)",
+                [],
+            )
+            .map_err(db_error)?;
+            tx.pragma_update(None, "user_version", 3)
                 .map_err(db_error)?;
         }
         tx.commit().map_err(db_error)?;
-        Ok(Self(Mutex::new(conn)))
+        let store = Self {
+            connection: Mutex::new(conn),
+            snapshot_path: path.with_file_name(snapshot::FILE_NAME),
+            export_failed: AtomicBool::new(false),
+        };
+        let _ = store.export_projects();
+        Ok(store)
     }
 
     fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
-        self.0
+        self.connection
             .lock()
             .map_err(|_| "台帳を開けませんでした。".to_owned())
     }
 
     pub fn dashboard(&self) -> Result<Dashboard> {
         let conn = self.connection()?;
-        let mut query = conn
-            .prepare(
-                "SELECT p.id, p.name, p.path, p.purpose, p.goal, p.progress, p.next_step, p.links,
-                    p.updated_at, GROUP_CONCAT(o.agent), MAX(o.last_activity)
-             FROM projects p LEFT JOIN observations o ON p.id = o.project_id
-             GROUP BY p.id ORDER BY p.updated_at DESC, p.name, p.id",
-            )
-            .map_err(db_error)?;
-        let projects = query
-            .query_map([], |row| {
-                let mut sources: Vec<String> = row
-                    .get::<_, Option<String>>(9)?
-                    .iter()
-                    .flat_map(|value| value.split(',').map(str::to_owned))
-                    .collect();
-                sources.sort();
-                Ok(Project {
-                    id: row.get(0)?,
-                    details: ProjectDraft {
-                        name: row.get(1)?,
-                        path: row.get(2)?,
-                        purpose: row.get(3)?,
-                        goal: row.get(4)?,
-                        progress: row.get(5)?,
-                        next_step: row.get(6)?,
-                        links: row.get(7)?,
-                    },
-                    updated_at: row.get(8)?,
-                    sources,
-                    last_activity: row.get(10)?,
-                })
-            })
-            .map_err(db_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(db_error)?;
         let (scan_root, last_scan) = conn
             .query_row(
                 "SELECT scan_root, last_scan FROM scan_settings WHERE id = 1",
@@ -145,12 +243,136 @@ impl Store {
             )
             .map_err(db_error)?;
         Ok(Dashboard {
-            projects,
+            projects: visible_projects(&conn)?,
             setup_commands: read_setup_commands(&conn)?,
             scan_root,
             last_scan,
             lookback_days: discovery::LOOKBACK_DAYS,
+            export_failed: self.export_failed.load(Ordering::Relaxed),
         })
+    }
+
+    pub fn project(&self, id: &str) -> Result<Project> {
+        visible_project(&*self.connection()?, id)
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        visible_projects(&*self.connection()?)
+    }
+
+    pub fn registered_paths(&self) -> Result<Vec<String>> {
+        let conn = self.connection()?;
+        let mut query = conn
+            .prepare("SELECT path FROM projects WHERE path_key IS NOT NULL")
+            .map_err(db_error)?;
+        let rows = query.query_map([], |row| row.get(0)).map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+    }
+
+    pub fn fill_context(
+        &self,
+        id: &str,
+        path: &str,
+        updates: BTreeMap<ContextField, Suggestion>,
+    ) -> Result<FillReport> {
+        if updates.is_empty()
+            || updates.values().any(|entry| {
+                let text = entry.value.trim();
+                text.is_empty()
+                    || text.chars().count() > 1_200
+                    || entry.sources.is_empty()
+                    || entry.sources.len() > 8
+            })
+        {
+            return Err(
+                "根拠付きの補完内容を入力してください。各項目は1,200文字、根拠は8件までです。"
+                    .into(),
+            );
+        }
+        let mut conn = self.connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let mut project = visible_project(&tx, id)?;
+        if project.details.path != path {
+            return Err(
+                "プロジェクトのフォルダーが変わりました。根拠を取得し直してください。".into(),
+            );
+        }
+
+        let now = Utc::now().timestamp_millis();
+        let mut filled = Vec::new();
+        let mut already_filled = Vec::new();
+        for (field, entry) in updates {
+            if !field.value(&project.details).trim().is_empty() {
+                already_filled.push(field);
+                continue;
+            }
+            field.set(
+                &mut project.details,
+                lens_core::redact::sanitize(entry.value.trim(), lens_core::redact::Field::Text),
+            );
+            project.context_sources.insert(
+                field,
+                ContextSource {
+                    sources: entry.sources,
+                    inferred_at: now,
+                },
+            );
+            filled.push(field);
+        }
+        if !filled.is_empty() {
+            let draft = project.details;
+            let sources = serde_json::to_string(&project.context_sources)
+                .map_err(|_| "補完の根拠を保存できませんでした。")?;
+            tx.execute(
+                "UPDATE projects SET purpose = ?2, goal = ?3, progress = ?4, next_step = ?5,
+                 context_sources = ?6, updated_at = MAX(?7, updated_at + 1) WHERE id = ?1",
+                params![
+                    id,
+                    draft.purpose,
+                    draft.goal,
+                    draft.progress,
+                    draft.next_step,
+                    sources,
+                    now
+                ],
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
+        let snapshot_updated = if !filled.is_empty() || self.export_failed.load(Ordering::Relaxed) {
+            self.publish_snapshot(&mut conn).is_ok()
+        } else {
+            true
+        };
+        Ok(FillReport {
+            filled,
+            already_filled,
+            snapshot_updated,
+        })
+    }
+
+    pub fn export_projects(&self) -> Result<String> {
+        let mut conn = self.connection()?;
+        self.publish_snapshot(&mut conn)?;
+        Ok(self.snapshot_path.to_string_lossy().into_owned())
+    }
+
+    fn publish_snapshot(&self, conn: &mut Connection) -> Result<()> {
+        let result = (|| {
+            // Hold SQLite's writer reservation through replacement, including across app instances.
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(db_error)?;
+            snapshot::write(&self.snapshot_path, visible_projects(&tx)?).map_err(|error| {
+                eprintln!("atlas-cue export: {error}");
+                "JSON を書き出せませんでした。".to_owned()
+            })?;
+            tx.commit().map_err(db_error)
+        })();
+        self.export_failed.store(result.is_err(), Ordering::Relaxed);
+        result
     }
 
     pub fn setup_commands(&self) -> Result<Vec<SetupCommand>> {
@@ -178,17 +400,13 @@ impl Store {
     }
 
     pub fn verify_project_folder(&self, id: &str, path: &str) -> Result<()> {
-        let (key, _, _) = discovery::folder(path, &mut ProjectResolver::default())
+        let project = self.project(id)?;
+        let mut resolver = discovery::FolderResolver::default();
+        let wrappers = resolver.wrappers([project.details.path.as_str()]);
+        let folder = resolver
+            .working_folder(path, &wrappers)
             .ok_or("追加フォルダーが見つかりません。")?;
-        let exists: bool = self
-            .connection()?
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND path_key = ?2)",
-                params![id, key],
-                |row| row.get(0),
-            )
-            .map_err(db_error)?;
-        if exists {
+        if folder.key == discovery::folder_key(Path::new(&project.details.path)) {
             Ok(())
         } else {
             Err("登録済みプロジェクトと追加フォルダーが一致しません。".into())
@@ -229,6 +447,16 @@ impl Store {
     }
 
     pub fn save(&self, id: Option<&str>, draft: ProjectDraft) -> Result<String> {
+        self.save_at_revision(id, draft, None)
+            .map(|report| report.project_id)
+    }
+
+    pub fn save_at_revision(
+        &self,
+        id: Option<&str>,
+        draft: ProjectDraft,
+        expected_updated_at: Option<i64>,
+    ) -> Result<SaveReport> {
         let name = draft.name.trim();
         if name.is_empty() {
             return Err("プロジェクト名を入力してください。".into());
@@ -238,10 +466,10 @@ impl Store {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let existing: Option<(String, Option<String>)> = match id {
+        let existing: Option<(Option<String>, i64)> = match id {
             Some(id) => Some(
                 tx.query_row(
-                    "SELECT path, path_key FROM projects WHERE id = ?1",
+                    "SELECT path_key, updated_at FROM projects WHERE id = ?1",
                     [id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -251,61 +479,106 @@ impl Store {
             ),
             None => None,
         };
-        let (path, key) = if let Some((stored_path, stored_key)) =
-            existing.as_ref().filter(|(p, _)| p == path)
-        {
-            (stored_path.clone(), stored_key.clone())
-        } else if path.is_empty() {
-            (String::new(), None)
-        } else {
-            let (key, path, _) = discovery::folder(path, &mut ProjectResolver::default())
-                .ok_or("保存するフォルダーには実在するフォルダーの絶対パスを指定してください。")?;
-            (path, Some(key))
-        };
-
-        if let Some(key) = &key {
-            let owner: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM projects WHERE path_key = ?1",
-                    [key],
+        if expected_updated_at.is_some_and(|expected| {
+            existing
+                .as_ref()
+                .is_some_and(|(_, actual)| *actual != expected)
+        }) {
+            return Err(
+                "編集中にプロジェクトが更新されました。最新の内容を取得し、変更内容を確認してください。"
+                    .into(),
+            );
+        }
+        let mut resolver = discovery::FolderResolver::default();
+        let folder = resolver
+            .candidate(path)
+            .ok_or("Git リポジトリがあるフォルダーか、その親フォルダーを指定してください。")?;
+        let path = folder.path;
+        let key = folder.key;
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT id FROM projects WHERE path_key = ?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        if owner.as_deref().is_some_and(|owner| Some(owner) != id) {
+            return Err(
+                "このフォルダーは登録済みです。一覧から該当プロジェクトを編集できます。".into(),
+            );
+        }
+        if folder.has_own_repo {
+            if let Some(parent) = Path::new(&path).parent() {
+                let registered: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM projects WHERE path_key = ?1 AND id IS NOT ?2)",
+                    params![discovery::folder_key(parent), id],
                     |row| row.get(0),
-                )
-                .optional()
-                .map_err(db_error)?;
-            if owner.as_deref().is_some_and(|owner| Some(owner) != id) {
-                return Err(
-                    "このフォルダーは登録済みです。一覧から該当プロジェクトを編集できます。".into(),
-                );
+                ).map_err(db_error)?;
+                if registered
+                    && resolver
+                        .candidate(parent.to_string_lossy().as_ref())
+                        .is_some_and(|folder| !folder.has_own_repo)
+                {
+                    return Err("親フォルダーがプロジェクトとして登録済みです。".into());
+                }
             }
         }
         let now = Utc::now().timestamp_millis();
-        let id = match id {
+        let status = draft.status.map(|status| status as i64);
+        let (project_id, updated_at) = match id {
             Some(id) => {
-                tx.execute(
-                    "UPDATE projects SET name = ?2, path = ?3, path_key = ?4, purpose = ?5,
-                       goal = ?6, progress = ?7, next_step = ?8, links = ?9, updated_at = ?10 WHERE id = ?1",
-                    params![id, name, path, key, draft.purpose.trim(), draft.goal.trim(),
-                            draft.progress.trim(), draft.next_step.trim(), draft.links.trim(), now],
-                ).map_err(db_error)?;
-                if existing.and_then(|(_, key)| key) != key {
+                let updated_at = tx
+                    .query_row(
+                        "UPDATE projects SET name = ?2, path = ?3, path_key = ?4, purpose = ?5,
+                       goal = ?6, progress = ?7, next_step = ?8, links = ?9,
+                       updated_at = MAX(?10, updated_at + 1), status = ?11,
+                       context_sources = json_remove(context_sources,
+                         CASE WHEN purpose <> ?5 THEN '$.purpose' ELSE '$.__unchanged' END,
+                         CASE WHEN goal <> ?6 THEN '$.goal' ELSE '$.__unchanged' END,
+                         CASE WHEN progress <> ?7 THEN '$.progress' ELSE '$.__unchanged' END,
+                         CASE WHEN next_step <> ?8 THEN '$.nextStep' ELSE '$.__unchanged' END)
+                       WHERE id = ?1 RETURNING updated_at",
+                        params![
+                            id,
+                            name,
+                            path,
+                            key,
+                            draft.purpose.trim(),
+                            draft.goal.trim(),
+                            draft.progress.trim(),
+                            draft.next_step.trim(),
+                            draft.links.trim(),
+                            now,
+                            status
+                        ],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                if existing.and_then(|(key, _)| key).as_deref() != Some(&key) {
                     tx.execute("DELETE FROM observations WHERE project_id = ?1", [id])
                         .map_err(db_error)?;
                 }
-                id.to_owned()
+                (id.to_owned(), updated_at)
             }
             None => {
                 let id = Uuid::new_v4().to_string();
                 tx.execute(
-                    "INSERT INTO projects (id, name, path, path_key, purpose, goal, progress, next_step, links, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    "INSERT INTO projects (id, name, path, path_key, purpose, goal, progress, next_step, links, updated_at, status)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![id, name, path, key, draft.purpose.trim(), draft.goal.trim(),
-                            draft.progress.trim(), draft.next_step.trim(), draft.links.trim(), now],
+                            draft.progress.trim(), draft.next_step.trim(), draft.links.trim(), now, status],
                 ).map_err(db_error)?;
-                id
+                (id, now)
             }
         };
         tx.commit().map_err(db_error)?;
-        Ok(id)
+        let snapshot_updated = self.publish_snapshot(&mut conn).is_ok();
+        Ok(SaveReport {
+            project_id,
+            updated_at,
+            snapshot_updated,
+        })
     }
 
     pub fn import(&self, observations: &[Observation], scan_root: Option<&str>) -> Result<usize> {
@@ -349,8 +622,85 @@ impl Store {
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
+        let _ = self.publish_snapshot(&mut conn);
         Ok(added)
     }
+}
+
+fn visible_project(conn: &Connection, id: &str) -> Result<Project> {
+    visible_projects(conn)?
+        .into_iter()
+        .find(|project| project.id == id)
+        .ok_or_else(|| "プロジェクトが見つかりません。".into())
+}
+
+fn visible_projects(conn: &Connection) -> Result<Vec<Project>> {
+    let projects = read_projects(conn)?;
+    let mut resolver = discovery::FolderResolver::default();
+    let wrappers = resolver.wrappers(projects.iter().map(|p| p.details.path.as_str()));
+    Ok(projects
+        .into_iter()
+        .filter(|project| {
+            resolver
+                .candidate(&project.details.path)
+                .is_some_and(|folder| {
+                    !folder.has_own_repo
+                        || !Path::new(&folder.path)
+                            .parent()
+                            .is_some_and(|parent| wrappers.contains(&discovery::folder_key(parent)))
+                })
+        })
+        .collect())
+}
+
+fn read_projects(conn: &Connection) -> Result<Vec<Project>> {
+    let mut query = conn
+        .prepare(
+            "SELECT p.id, p.name, p.path, p.purpose, p.goal, p.progress, p.next_step, p.links,
+                    p.updated_at, GROUP_CONCAT(o.agent), MAX(o.last_activity), p.context_sources, p.status
+             FROM projects p LEFT JOIN observations o ON p.id = o.project_id
+             GROUP BY p.id ORDER BY p.updated_at DESC, p.name, p.id",
+        )
+        .map_err(db_error)?;
+    let rows = query
+        .query_map([], |row| {
+            let mut sources: Vec<String> = row
+                .get::<_, Option<String>>(9)?
+                .iter()
+                .flat_map(|value| value.split(',').map(str::to_owned))
+                .collect();
+            sources.sort();
+            let context_sources =
+                serde_json::from_str(&row.get::<_, String>(11)?).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        11,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?;
+            Ok(Project {
+                id: row.get(0)?,
+                details: ProjectDraft {
+                    name: row.get(1)?,
+                    path: row.get(2)?,
+                    status: row
+                        .get::<_, Option<usize>>(12)?
+                        .map(ProjectStatus::from_index)
+                        .transpose()?,
+                    purpose: row.get(3)?,
+                    goal: row.get(4)?,
+                    progress: row.get(5)?,
+                    next_step: row.get(6)?,
+                    links: row.get(7)?,
+                },
+                updated_at: row.get(8)?,
+                sources,
+                last_activity: row.get(10)?,
+                context_sources,
+            })
+        })
+        .map_err(db_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
 }
 
 fn insert_setup_command(conn: &Connection, command: &SetupCommand) -> Result<()> {

@@ -104,8 +104,10 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
 
 .projects { width: 100%; border-spacing: 0; table-layout: fixed; text-align: left; }
 .projects th { padding: 10px 12px; background: #f7f8fc; color: #555f75; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-weight: 650; font-size: 11px; }
-.projects th:first-child { width: 49%; }
-.projects th:nth-child(2) { width: 32%; }
+.projects th:first-child { width: 43%; }
+.projects th:nth-child(2) { width: 86px; }
+.projects th:nth-child(3) { width: 28%; }
+.project-status { font-size: 12px; white-space: nowrap; }
 .projects th:last-child { width: 35px; }
 .projects th:first-child, .projects td:first-child { padding-left: 19px; }
 .projects td { padding: 10px 12px; border-bottom: 1px solid #eef0f5; height: 63px; }
@@ -218,8 +220,9 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
   .metric-label { font-size: 11px; }
   .metric-icon { height: 31px; width: 31px; }
   .metric-arrow { display: none; }
-  .projects th:first-child { width: 47%; }
-  .projects th:nth-child(2) { width: 32%; }
+  .projects th:first-child { width: 40%; }
+  .projects th:nth-child(2) { width: 70px; }
+  .projects th:nth-child(3) { width: 29%; }
   .projects th:last-child { width: 24px; }
   .projects td, .projects th { padding-inline: 6px; }
   .projects th:first-child, .projects td:first-child { padding-left: 10px; }
@@ -231,10 +234,10 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
 @media (max-width: 570px) {
   .page-header { flex-wrap: wrap; margin-bottom: 14px; }
   .metrics { gap: 6px; }
-  .metric-icon, .project-monogram, .table-arrow, .projects th:last-child, .projects th:nth-child(3), .activity-date { display: none; }
+  .metric-icon, .project-monogram, .table-arrow, .projects th:last-child, .activity-date { display: none; }
   .metric { min-height: 62px; }
   .metric strong { font-size: 22px; }
-  .projects th:first-child { width: 57%; }
+  .projects th:first-child { width: auto; }
   .form-grid { grid-template-columns: 1fr; }
   .registry-tools { flex-wrap: wrap; }
 }

@@ -5,10 +5,193 @@ use lens_core::{model::Agent, SourceConfig};
 use serde_json::json;
 
 use crate::{
-    discovery,
+    discovery, evidence,
     setup::{self, Selection, SetupCommand, Status, PROJECT_DIRECTORY},
-    store::{ProjectDraft, Store},
+    snapshot,
+    store::{ProjectDraft, ProjectStatus, Store},
 };
+
+fn repository(path: &Path) {
+    fs::create_dir_all(path.join(".git/objects")).unwrap();
+    fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+#[test]
+fn discovery_groups_known_wrapper_repositories_and_ignores_deeper_or_unversioned_folders() {
+    let temp = tempfile::tempdir().unwrap();
+    let wrapper = temp.path().join("project");
+    let frontend = wrapper.join("frontend");
+    let backend = wrapper.join("backend");
+    repository(&frontend);
+    repository(&backend);
+    let nested = frontend.join("src");
+    fs::create_dir(&nested).unwrap();
+    let loose = temp.path().join("single chat");
+    fs::create_dir_all(loose.join("work")).unwrap();
+    let deep = temp.path().join("has only a deeper repo");
+    repository(&deep.join("packages/tools"));
+    let unrelated = temp.path().join("other");
+    repository(&unrelated);
+    let codex = temp.path().join("codex");
+    fs::create_dir(&codex).unwrap();
+    let timestamp = Utc::now().to_rfc3339();
+    for (index, cwd) in [&wrapper, &nested, &backend, &loose, &deep, &unrelated]
+        .into_iter()
+        .enumerate()
+    {
+        let entry = json!({"timestamp": timestamp, "type": "session_meta", "payload": {
+            "id": format!("sample-{index}"), "cwd": cwd, "timestamp": timestamp, "source": "cli"
+        }});
+        fs::write(
+            codex.join(format!("rollout-{index}.jsonl")),
+            format!("{entry}\n"),
+        )
+        .unwrap();
+    }
+    let sources = || {
+        vec![SourceConfig {
+            id: "codex-local".into(),
+            agent: Agent::Codex,
+            root: codex.clone(),
+        }]
+    };
+    let found = discovery::scan(sources(), None, &[]);
+    assert_eq!(
+        found
+            .observations
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["other", "project"]
+    );
+
+    let store = Store::open(&temp.path().join("ledger.sqlite")).unwrap();
+    let created = setup::create(
+        &store,
+        ProjectDraft {
+            name: "プロジェクト".into(),
+            path: wrapper.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+        Selection {
+            initialize_git: true,
+            command_ids: vec![],
+        },
+    )
+    .unwrap();
+    assert_eq!(created.steps[0].status, Status::AlreadyPresent);
+    assert!(!wrapper.join(".git").exists());
+    assert_eq!(store.import(&found.observations, None).unwrap(), 1);
+    fs::remove_file(codex.join("rollout-0.jsonl")).unwrap();
+    let found = discovery::scan(sources(), None, &store.registered_paths().unwrap());
+    assert_eq!(
+        found
+            .observations
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["other", "project"]
+    );
+    assert_eq!(store.import(&found.observations, None).unwrap(), 0);
+
+    let db = rusqlite::Connection::open(temp.path().join("ledger.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO projects (id, name, path, purpose, updated_at) VALUES ('legacy', '単発', ?1, '保存済みメモ', 1)",
+        [loose.to_string_lossy().as_ref()],
+    ).unwrap();
+    let memo: String = db
+        .query_row(
+            "SELECT purpose FROM projects WHERE id = 'legacy'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(memo, "保存済みメモ");
+    assert_eq!(store.dashboard().unwrap().projects.len(), 2);
+    let path = store.export_projects().unwrap();
+    assert_eq!(snapshot::read(Path::new(&path)).unwrap().projects.len(), 2);
+    for status in [
+        ProjectStatus::NotStarted,
+        ProjectStatus::InProgress,
+        ProjectStatus::Waiting,
+        ProjectStatus::OnHold,
+        ProjectStatus::Completed,
+    ] {
+        let mut project = store.project(&created.project_id).unwrap().details;
+        project.status = Some(status);
+        store.save(Some(&created.project_id), project).unwrap();
+        let project = snapshot::read(Path::new(&path))
+            .unwrap()
+            .projects
+            .into_iter()
+            .find(|entry| entry.id == created.project_id)
+            .unwrap();
+        assert_eq!(project.details.status, Some(status));
+    }
+}
+
+#[test]
+fn gitlinks_are_excluded_and_linked_worktrees_are_eligible() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("parent");
+    fs::create_dir(&root).unwrap();
+    let git = |args: &[&str]| {
+        let result = setup::git_command(&root).args(args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    git(&["init"]);
+    let submodule = root.join("sub");
+    repository(&submodule);
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000,1111111111111111111111111111111111111111,sub",
+    ]);
+    let separate = root.join("independent");
+    repository(&separate);
+    let worktrees = temp.path().join("checkout");
+    let linked = worktrees.join("linked");
+    fs::create_dir_all(&linked).unwrap();
+    let worktree_gitdir = root.join(".git/worktrees/linked");
+    fs::create_dir_all(&worktree_gitdir).unwrap();
+    fs::write(worktree_gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
+    fs::write(
+        linked.join(".git"),
+        "gitdir: ../../parent/.git/worktrees/linked\n",
+    )
+    .unwrap();
+
+    let mut resolver = discovery::FolderResolver::default();
+    assert!(resolver.candidate(submodule.to_str().unwrap()).is_none());
+    assert!(
+        resolver
+            .candidate(separate.to_str().unwrap())
+            .unwrap()
+            .has_own_repo
+    );
+    assert!(
+        resolver
+            .candidate(linked.to_str().unwrap())
+            .unwrap()
+            .has_own_repo
+    );
+    assert!(
+        !resolver
+            .candidate(worktrees.to_str().unwrap())
+            .unwrap()
+            .has_own_repo
+    );
+    let enclosing = resolver
+        .working_folder(submodule.to_str().unwrap(), &Default::default())
+        .unwrap();
+    assert_eq!(enclosing.name, "parent");
+}
 
 #[test]
 fn both_providers_enrich_one_durable_project() {
@@ -18,14 +201,10 @@ fn both_providers_enrich_one_durable_project() {
     let nested = project.join("src");
     let codex = data.path().join("codex");
     let claude = data.path().join("claude");
-    for path in [
-        project.join(".git"),
-        nested.clone(),
-        codex.clone(),
-        claude.clone(),
-    ] {
+    for path in [nested.clone(), codex.clone(), claude.clone()] {
         fs::create_dir_all(path).unwrap();
     }
+    repository(&project);
     let timestamp = Utc::now().to_rfc3339();
     fs::write(
         codex.join("rollout-sample.jsonl"),
@@ -46,6 +225,15 @@ fn both_providers_enrich_one_durable_project() {
         ),
     )
     .unwrap();
+    fs::write(
+        claude.join("other.jsonl"),
+        format!(
+            "{}\n",
+            json!({"timestamp": timestamp, "type": "user", "sessionId": "other",
+            "cwd": claude, "message": {"role": "user", "content": "UNRELATED_SESSION_SENTINEL"}})
+        ),
+    )
+    .unwrap();
     let sources = || {
         vec![
             SourceConfig {
@@ -61,27 +249,64 @@ fn both_providers_enrich_one_durable_project() {
         ]
     };
     let db = data.path().join("test.sqlite");
+    let snapshot_path = db.with_file_name(snapshot::FILE_NAME);
     let store = Store::open(&db).unwrap();
+    assert!(snapshot::read(&snapshot_path).unwrap().projects.is_empty());
+    let empty_export: serde_json::Value =
+        serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+    assert_eq!(
+        empty_export["statusDefinitions"]["values"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
     store.set_scan_root(workspace.to_str().unwrap()).unwrap();
     let root = store.scan_root().unwrap().unwrap();
-    let found = discovery::scan(sources(), Some(Path::new(&root)));
+    let found = discovery::scan(sources(), Some(Path::new(&root)), &[]);
     assert_eq!(found.observations.len(), 2);
-    assert!(discovery::scan(sources(), Some(&claude))
-        .observations
-        .is_empty());
+    assert_eq!(
+        discovery::scan(sources(), Some(&claude), &[])
+            .observations
+            .len(),
+        0
+    );
     assert_eq!(store.import(&found.observations, Some(&root)).unwrap(), 1);
     let initial = store.dashboard().unwrap().projects.pop().unwrap();
     let id = initial.id;
     assert_eq!(initial.sources, ["claude", "codex"]);
     assert!(initial.last_activity.is_some());
+    let exported = snapshot::read(&snapshot_path)
+        .unwrap()
+        .projects
+        .pop()
+        .unwrap();
+    assert_eq!(exported.id, id);
+    assert_eq!(exported.sources, initial.sources);
+    assert_eq!(
+        exported.last_activity.map(|time| time.0),
+        initial.last_activity
+    );
+    assert_eq!(initial.details.status, None);
+    let evidence = evidence::collect(
+        store.project(&id).unwrap(),
+        &mut discovery::recent_engine(sources()),
+    );
+    let evidence = serde_json::to_string(&evidence).unwrap();
+    assert!(evidence.contains("PROVIDER_TRANSCRIPT_SENTINEL"));
+    assert!(!evidence.contains("UNRELATED_SESSION_SENTINEL"));
+    assert!(!fs::read_to_string(&snapshot_path)
+        .unwrap()
+        .contains("PROVIDER_TRANSCRIPT_SENTINEL"));
     let manual = ProjectDraft {
         name: "名前を変更".into(),
         purpose: "目的を記録".into(),
+        status: Some(ProjectStatus::InProgress),
         ..initial.details
     };
     assert!(store.save(None, manual.clone()).is_err());
     store.save(Some(&id), manual).unwrap();
-    let loose = store
+    assert!(store
         .save(
             None,
             ProjectDraft {
@@ -89,16 +314,23 @@ fn both_providers_enrich_one_durable_project() {
                 ..Default::default()
             },
         )
-        .unwrap();
-    assert_ne!(id, loose);
+        .is_err());
     assert_eq!(store.import(&found.observations, Some(&root)).unwrap(), 0);
     assert_eq!(store.import(&[], Some(&root)).unwrap(), 0);
 
     drop(store);
+    fs::remove_file(&snapshot_path).unwrap();
     fs::rename(&project, workspace.join("renamed")).unwrap();
     let store = Store::open(&db).unwrap();
+    assert!(store.dashboard().unwrap().projects.is_empty());
+    assert!(snapshot::read(&snapshot_path).unwrap().projects.is_empty());
+    fs::rename(workspace.join("renamed"), &project).unwrap();
+    store.export_projects().unwrap();
     let saved = store.dashboard().unwrap();
-    assert_eq!(saved.projects.len(), 2);
+    assert_eq!(saved.projects.len(), 1);
+    let contents = fs::read_to_string(&snapshot_path).unwrap();
+    assert!(contents.contains("目的を記録"));
+    assert!(!contents.contains("PROVIDER_TRANSCRIPT_SENTINEL"));
     let imported = saved.projects.iter().find(|entry| entry.id == id).unwrap();
     assert_eq!(imported.details.name, "名前を変更");
     assert_eq!(imported.details.purpose, "目的を記録");
@@ -115,6 +347,93 @@ fn both_providers_enrich_one_durable_project() {
             },
         )
         .unwrap();
+    let document = snapshot::read(&snapshot_path).unwrap();
+    let edited = document
+        .projects
+        .iter()
+        .find(|project| project.id == id)
+        .unwrap();
+    assert_eq!(edited.details.progress, "更新");
+    assert_eq!(edited.details.status, Some(ProjectStatus::InProgress));
+}
+
+#[test]
+fn failed_export_keeps_the_save_and_recovers_on_the_next_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("ledger.sqlite");
+    let path = db.with_file_name(snapshot::FILE_NAME);
+    let folder = temp.path().join("project");
+    repository(&folder);
+    fs::create_dir(&path).unwrap();
+    let store = Store::open(&db).unwrap();
+    assert!(store.dashboard().unwrap().export_failed);
+    let id = store
+        .save(
+            None,
+            ProjectDraft {
+                name: "保存済み".into(),
+                path: folder.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let dashboard = store.dashboard().unwrap();
+    assert_eq!(dashboard.projects[0].id, id);
+    assert!(dashboard.export_failed);
+
+    fs::remove_dir(&path).unwrap();
+    store
+        .save(
+            Some(&id),
+            ProjectDraft {
+                name: "再書き出し済み".into(),
+                path: folder.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(!store.dashboard().unwrap().export_failed);
+    assert_eq!(
+        snapshot::read(&path).unwrap().projects[0].details.name,
+        "再書き出し済み"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn snapshot_locked_by_a_reader_survives_until_a_successful_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("ledger.sqlite");
+    let path = db.with_file_name(snapshot::FILE_NAME);
+    let folder = temp.path().join("project");
+    repository(&folder);
+    let store = Store::open(&db).unwrap();
+    let original = fs::read(&path).unwrap();
+    // Simulate a file consumer that permits other reads but denies replacement.
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let id = store
+        .save(
+            None,
+            ProjectDraft {
+                name: "保存済み".into(),
+                path: folder.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(store.dashboard().unwrap().export_failed);
+
+    drop(reader);
+    assert_eq!(Path::new(&store.export_projects().unwrap()), path.as_path());
+    assert!(!store.dashboard().unwrap().export_failed);
+    assert_eq!(snapshot::read(&path).unwrap().projects[0].id, id);
 }
 
 #[test]

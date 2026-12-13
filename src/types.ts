@@ -1,8 +1,10 @@
 export type Source = 'codex' | 'claude';
+export type ProjectStatus = 'not_started' | 'in_progress' | 'waiting' | 'on_hold' | 'completed';
 
 export type ProjectDraft = {
   name: string;
   path: string;
+  status: ProjectStatus | null;
   purpose: string;
   goal: string;
   progress: string;
@@ -15,6 +17,10 @@ export type Project = ProjectDraft & {
   sources: Source[];
   updatedAt: number;
   lastActivity: number | null;
+  contextSources?: Partial<Record<'purpose' | 'goal' | 'progress' | 'nextStep', {
+    sources: string[];
+    inferredAt: number;
+  }>>;
 };
 
 export type SetupCommand = {
@@ -42,6 +48,7 @@ export type Dashboard = {
   scanRoot: string | null;
   lastScan: number | null;
   lookbackDays: number;
+  exportFailed: boolean;
 };
 
 export type ScanReport = {
@@ -51,5 +58,5 @@ export type ScanReport = {
 };
 
 export const emptyDraft: ProjectDraft = {
-  name: '', path: '', purpose: '', goal: '', progress: '', nextStep: '', links: '',
+  name: '', path: '', status: null, purpose: '', goal: '', progress: '', nextStep: '', links: '',
 };

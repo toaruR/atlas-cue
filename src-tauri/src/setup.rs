@@ -111,9 +111,20 @@ pub struct Creation {
 }
 
 pub fn create(store: &Store, draft: ProjectDraft, selection: Selection) -> Result<Creation> {
-    let plan = prepare(store, &draft.path, selection)?;
+    if draft.name.trim().is_empty() {
+        return Err("プロジェクト名を入力してください。".into());
+    }
+    let mut plan = prepare(store, &draft.path, selection)?;
+    let mut steps = Vec::new();
+    if let Some(step) = plan.run_git() {
+        if let Some(error) = step.detail.as_ref() {
+            return Err(format!("Git リポジトリを初期化できませんでした。\n{error}"));
+        }
+        steps.push(step);
+    }
+    plan.initialize_git = false;
     let project_id = store.save(None, draft)?;
-    let steps = plan.run();
+    steps.extend(plan.run());
     Ok(Creation { project_id, steps })
 }
 
@@ -166,16 +177,24 @@ fn prepare(store: &Store, folder: &str, selection: Selection) -> Result<Plan> {
 }
 
 impl Plan {
+    fn run_git(&self) -> Option<StepResult> {
+        let folder = self.folder.as_deref().filter(|_| self.initialize_git)?;
+        Some(run_step(None, GIT_LABEL.to_owned(), || {
+            if discovery::FolderResolver::default()
+                .candidate(folder)
+                .is_some()
+            {
+                return Ok(Status::AlreadyPresent);
+            }
+            initialize_git(Path::new(folder))
+        }))
+    }
+
     fn run(self) -> Vec<StepResult> {
-        let mut results = Vec::new();
+        let mut results: Vec<_> = self.run_git().into_iter().collect();
         let Some(folder) = self.folder else {
             return results;
         };
-        if self.initialize_git {
-            results.push(run_step(None, GIT_LABEL.to_owned(), || {
-                initialize_git(Path::new(&folder))
-            }));
-        }
         for command in self.commands {
             let failed = results
                 .last()
@@ -264,14 +283,20 @@ fn initialize_git(path: &Path) -> Result<Status> {
     )
 }
 
-fn git_command(path: &Path) -> Command {
+pub(crate) fn git_command(path: &Path) -> Command {
     let mut process = Command::new("git");
     process.current_dir(path).env("LC_ALL", "C");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     for variable in [
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",
         "GIT_CEILING_DIRECTORIES",
+        "GIT_INDEX_FILE",
     ] {
         process.env_remove(variable);
     }

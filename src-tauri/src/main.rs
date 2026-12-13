@@ -1,14 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod discovery;
+mod evidence;
+mod mcp;
 mod setup;
+mod snapshot;
 mod store;
 #[cfg(test)]
 mod tests;
 
-use std::{io::Write, path::Path, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
-use chrono::Utc;
 use serde::Serialize;
 use store::{Dashboard, ProjectDraft, Result, Store};
 use tauri::{AppHandle, Manager, State};
@@ -37,8 +42,12 @@ fn save_project(
     state: State<'_, AppState>,
     id: Option<String>,
     draft: ProjectDraft,
+    expected_updated_at: Option<i64>,
 ) -> Result<String> {
-    state.store.save(id.as_deref(), draft)
+    state
+        .store
+        .save_at_revision(id.as_deref(), draft, expected_updated_at)
+        .map(|report| report.project_id)
 }
 
 #[tauri::command]
@@ -100,7 +109,12 @@ async fn scan_projects(app: AppHandle) -> Result<ScanReport> {
             .try_lock()
             .map_err(|_| "すでにスキャン中です。")?;
         let root = state.store.scan_root()?;
-        let found = discovery::scan(discovery::local_sources(), root.as_deref().map(Path::new));
+        let registered = state.store.registered_paths()?;
+        let found = discovery::scan(
+            discovery::local_sources(),
+            root.as_deref().map(Path::new),
+            &registered,
+        );
         let detected = found
             .observations
             .iter()
@@ -119,30 +133,13 @@ async fn scan_projects(app: AppHandle) -> Result<ScanReport> {
 }
 
 #[tauri::command]
-fn export_projects(app: AppHandle, state: State<'_, AppState>) -> Result<String> {
-    let destination = data_directory(&app)?;
-    let path = destination.join("projects.json");
-    let snapshot = state.store.dashboard()?;
-    let document = serde_json::json!({
-        "schemaVersion": 1,
-        "exportedAt": Utc::now().to_rfc3339(),
-        "projects": snapshot.projects,
-    });
-    let failure = |error| {
-        eprintln!("atlas-cue export: {error}");
-        "JSON を書き出せませんでした。".to_owned()
-    };
-    let mut file = tempfile::NamedTempFile::new_in(&destination).map_err(failure)?;
-    serde_json::to_writer_pretty(&mut file, &document).map_err(|error| failure(error.into()))?;
-    file.write_all(b"\n").map_err(failure)?;
-    file.as_file().sync_all().map_err(failure)?;
-    file.persist(&path).map_err(|error| failure(error.error))?;
-    Ok(path.to_string_lossy().into_owned())
+fn export_projects(state: State<'_, AppState>) -> Result<String> {
+    state.store.export_projects()
 }
 
-fn data_directory(app: &AppHandle) -> Result<std::path::PathBuf> {
+fn data_directory(app: &AppHandle) -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("ATLAS_CUE_DATA_DIR") {
-        let path = std::path::PathBuf::from(dir);
+        let path = PathBuf::from(dir);
         if !path.is_absolute() {
             return Err("ATLAS_CUE_DATA_DIR に絶対パスを指定してください。".into());
         }
@@ -154,6 +151,28 @@ fn data_directory(app: &AppHandle) -> Result<std::path::PathBuf> {
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let mode = args.next();
+    if let Some("--mcp" | "--mcp-enrich") = mode.as_deref().and_then(std::ffi::OsStr::to_str) {
+        let can_enrich = mode.as_deref() == Some(std::ffi::OsStr::new("--mcp-enrich"));
+        let path = args
+            .next()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute());
+        match (path, args.next()) {
+            (Some(path), None) => {
+                if let Err(error) = run_mcp(path, can_enrich) {
+                    eprintln!("atlas-cue MCP: {error}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            _ => {
+                eprintln!("Usage: atlas-cue --mcp <absolute projects.json> | --mcp-enrich <absolute atlas-cue.sqlite3>");
+                std::process::exit(2);
+            }
+        }
+    }
     tauri::Builder::default()
         .setup(|app| {
             let dir = data_directory(app.handle()).map_err(std::io::Error::other)?;
@@ -179,4 +198,19 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("failed to start atlas-cue");
+}
+
+fn run_mcp(path: PathBuf, can_enrich: bool) -> Result<()> {
+    let store = if can_enrich {
+        Some(Store::open_existing(&path)?)
+    } else {
+        None
+    };
+    mcp::serve(
+        &path,
+        store.as_ref(),
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    )
+    .map_err(|error| error.to_string())
 }

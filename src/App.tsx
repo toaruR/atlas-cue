@@ -1,11 +1,24 @@
 import { invoke } from '@tauri-apps/api/core';
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
-import { emptyDraft, type Creation, type Dashboard, type Project, type ProjectDraft, type ScanReport, type SetupCommand, type SetupSelection, type SetupStep, type Source } from './types';
+import { emptyDraft, type Creation, type Dashboard, type Project, type ProjectDraft, type ProjectStatus, type ScanReport, type SetupCommand, type SetupSelection, type SetupStep, type Source } from './types';
 import brand from './brand.png';
 
-const initial: Dashboard = { projects: [], setupCommands: [], scanRoot: null, lastScan: null, lookbackDays: 7 };
+const initial: Dashboard = {
+  projects: [], setupCommands: [], scanRoot: null, lastScan: null, lookbackDays: 7, exportFailed: false,
+};
 const sourceLabels: Record<Source, string> = { codex: 'Codex', claude: 'Claude Code' };
+const projectStatuses: { value: ProjectStatus; label: string; order: number }[] = [
+  { value: 'not_started', label: '未着手', order: 1 },
+  { value: 'in_progress', label: '進行中', order: 0 },
+  { value: 'waiting', label: '対応待ち', order: 2 },
+  { value: 'on_hold', label: '保留', order: 3 },
+  { value: 'completed', label: '完了', order: 5 },
+];
+const statusLabel = (status: ProjectStatus | null) =>
+  projectStatuses.find(item => item.value === status)?.label ?? '未設定';
+const statusOrder = (status: ProjectStatus | null) =>
+  projectStatuses.find(item => item.value === status)?.order ?? 4;
 const date = new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit' });
 const dateTime = new Intl.DateTimeFormat('ja-JP', {
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -13,7 +26,8 @@ const dateTime = new Intl.DateTimeFormat('ja-JP', {
 const names = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
 
 type Filter = 'all' | Source | 'manual';
-type Sort = 'updated' | 'activity' | 'name';
+type Sort = 'updated' | 'activity' | 'name' | 'status';
+type StatusFilter = 'all' | 'unset' | ProjectStatus;
 type ModalState = { kind: 'new' | 'settings' | 'commands' } | { kind: 'edit'; project: Project } | { kind: 'export'; path: string };
 
 const filters: { id: Filter; label: string; icon: 'grid' | 'codex' | 'claude' | 'edit' }[] = [
@@ -39,7 +53,8 @@ function normalizeSearch(value: string) {
 
 function sortProjects(a: Project, b: Project, sort: Sort) {
   const order = sort === 'updated' ? b.updatedAt - a.updatedAt
-    : sort === 'activity' ? (b.lastActivity ?? 0) - (a.lastActivity ?? 0) : 0;
+    : sort === 'activity' ? (b.lastActivity ?? 0) - (a.lastActivity ?? 0)
+    : sort === 'status' ? statusOrder(a.status) - statusOrder(b.status) : 0;
   return order || names.compare(a.name, b.name) || a.id.localeCompare(b.id);
 }
 
@@ -85,7 +100,7 @@ function ProjectEditor({ project, commands, close, onSaved }: {
   project?: Project; commands: SetupCommand[]; close: () => void; onSaved: (keepOpen?: boolean) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<ProjectDraft>(() => project
-    ? { name: project.name, path: project.path, purpose: project.purpose, goal: project.goal,
+    ? { name: project.name, path: project.path, status: project.status, purpose: project.purpose, goal: project.goal,
       progress: project.progress, nextStep: project.nextStep, links: project.links }
     : { ...emptyDraft });
   const [error, setError] = useState('');
@@ -114,7 +129,7 @@ function ProjectEditor({ project, commands, close, onSaved }: {
         return;
       }
       if (project) {
-        await invoke<string>('save_project', { id: project.id, draft });
+        await invoke<string>('save_project', { id: project.id, draft, expectedUpdatedAt: project.updatedAt });
       } else {
         const result = await invoke<Creation>('create_project', {
           draft, selection: hasFolder ? selection : { initializeGit: false, commandIds: [] },
@@ -157,8 +172,15 @@ function ProjectEditor({ project, commands, close, onSaved }: {
           <input autoFocus value={draft.name} required placeholder="例　atlas-cue" disabled={busy}
             onChange={event => setDraft({ ...draft, name: event.target.value })} />
         </label>
-        <label className="field">フォルダー <span className="optional">任意</span>
-          <input value={draft.path} placeholder={'D:\\vagrant\\atlas-cue'} disabled={busy}
+        <label className="field">ステータス
+          <select value={draft.status ?? ''} disabled={busy}
+            onChange={event => setDraft({ ...draft, status: (event.target.value || null) as ProjectDraft['status'] })}>
+            <option value="">未設定</option>
+            {projectStatuses.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </label>
+        <label className="field full-field">フォルダー
+          <input value={draft.path} required placeholder={'D:\\vagrant\\atlas-cue'} disabled={busy}
             onChange={event => setDraft({ ...draft, path: event.target.value })} />
         </label>
         {!project && <fieldset className="setup-options full-field" disabled={!hasFolder || busy}>
@@ -179,6 +201,8 @@ function ProjectEditor({ project, commands, close, onSaved }: {
         </fieldset>}
         {detailFields.map(([key, label, placeholder]) => <label className={'field ' + (key === 'links' ? 'full-field' : '')} key={key}>
           {label}
+          {key !== 'links' && project?.contextSources?.[key] && draft[key] === project[key] &&
+            <span className="optional" title={project.contextSources[key]?.sources.join('\n')}>AI 補完</span>}
           <textarea value={draft[key]} placeholder={placeholder} rows={2} disabled={busy}
             onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
         </label>)}
@@ -186,7 +210,7 @@ function ProjectEditor({ project, commands, close, onSaved }: {
       </div>}
       <div className="modal-actions">
         <button type="button" className="button secondary" onClick={close} disabled={busy}>{report ? '閉じる' : 'キャンセル'}</button>
-        {(!report || unfinished.length > 0) && <button type="submit" className="button primary" disabled={busy || !draft.name.trim()}>
+        {(!report || unfinished.length > 0) && <button type="submit" className="button primary" disabled={busy || !draft.name.trim() || !hasFolder}>
           {busy ? (runSetup ? '実行中…' : '保存中…') : report ? '未完了を再試行' : !project && runSetup ? '保存して実行' : '保存'}
         </button>}
       </div>
@@ -302,7 +326,7 @@ function ScopeEditor({ root, days, close, onSaved }: {
   return <Modal title="自動登録の設定" close={close} busy={busy}>
     <form onSubmit={event => void save(event)}>
       <div className="modal-body">
-        <p className="modal-note">Codex と Claude Code の直近 {days} 日分のローカル履歴から、実在する作業フォルダーを検出します。</p>
+        <p className="modal-note">Codex と Claude Code の直近 {days} 日分の履歴から、自身または直下に Git リポジトリがあるフォルダーを登録します。</p>
         <label className="field">検出範囲 <span className="optional">任意</span>
           <input autoFocus value={path} placeholder={'D:\\vagrant'} disabled={busy}
             onChange={event => setPath(event.target.value)} />
@@ -324,6 +348,7 @@ export function App() {
   const [scanning, setScanning] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<Sort>('updated');
   const [modal, setModal] = useState<ModalState | null>(null);
@@ -337,10 +362,20 @@ export function App() {
     const request = ++refreshId.current;
     const next = await invoke<Dashboard>('dashboard');
     if (request === refreshId.current) setData(next);
+    return next;
   }
 
   function showError(error: unknown) {
     setNotice({ text: String(error), error: true });
+  }
+
+  async function openProject(id: string) {
+    try {
+      const project = (await refresh()).projects.find(entry => entry.id === id);
+      if (project) setModal({ kind: 'edit', project });
+    } catch (error) {
+      showError(error);
+    }
   }
 
   async function scan(initialScan = false) {
@@ -394,6 +429,7 @@ export function App() {
       showError(error);
     } finally {
       setExporting(false);
+      await refresh().catch(showError);
     }
   }
 
@@ -403,8 +439,10 @@ export function App() {
   const keywords = normalizeSearch(query.trim()).split(/\s+/u).filter(Boolean);
   const visible = data.projects.filter(project => {
     if (!filterMatches(project, filter)) return false;
+    if (statusFilter !== 'all' && statusFilter !== (project.status ?? 'unset')) return false;
     const haystack = normalizeSearch([project.name, project.path, project.purpose, project.goal,
-      project.progress, project.nextStep, project.links, ...project.sources.map(source => sourceLabels[source])].join('\n'));
+      project.progress, project.nextStep, project.links, statusLabel(project.status),
+      ...project.sources.map(source => sourceLabels[source])].join('\n'));
     return keywords.every(keyword => haystack.includes(keyword));
   }).sort((a, b) => sortProjects(a, b, sort));
   const resultTitle = filters.find(item => item.id === filter)!.label;
@@ -464,16 +502,23 @@ export function App() {
                 {!query && <kbd>/</kbd>}
               </label>
               <label className="sort-box">
+                <select aria-label="ステータスで絞り込む" value={statusFilter} onChange={event => setStatusFilter(event.target.value as StatusFilter)}>
+                  <option value="all">全ステータス</option><option value="unset">未設定</option>
+                  {projectStatuses.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+                </select><Icon name="down" size={14} />
+              </label>
+              <label className="sort-box">
                 <select aria-label="並び替え" value={sort} onChange={event => setSort(event.target.value as Sort)}>
                   <option value="updated">台帳の更新順</option><option value="activity">最終活動順</option><option value="name">名前順</option>
+                  <option value="status">ステータス順</option>
                 </select><Icon name="down" size={14} />
               </label>
             </div>
           </div>
 
           {visible.length > 0 ? <table className="projects">
-            <thead><tr><th>プロジェクト名</th><th>検出元</th><th>最終活動</th><th aria-label="詳細" /></tr></thead>
-            <tbody>{visible.map(project => <tr key={project.id} onClick={() => setModal({ kind: 'edit', project })}>
+            <thead><tr><th>プロジェクト名</th><th>ステータス</th><th>検出元</th><th className="activity-date">最終活動</th><th aria-label="詳細" /></tr></thead>
+            <tbody>{visible.map(project => <tr key={project.id} onClick={() => void openProject(project.id)}>
               <td><div className="project-identity">
                 <span className={'project-monogram tone-' + (project.name.codePointAt(0)! % 4)} aria-hidden="true">{initials(project.name)}</span>
                 <div className="project-text">
@@ -482,6 +527,7 @@ export function App() {
                   {!project.path && project.purpose && <div className="project-path">{project.purpose}</div>}
                 </div>
               </div></td>
+              <td className="project-status">{statusLabel(project.status)}</td>
               <td><div className="row-sources">{project.sources.length ? project.sources.map(source =>
                 <SourceBadge source={source} key={source} />) : <span className="source-badge manual">—</span>}</div></td>
               <td className="activity-date">{project.lastActivity ? date.format(project.lastActivity) : '—'}</td>
@@ -490,8 +536,8 @@ export function App() {
           </table> : <div className="empty">
             <div className="empty-icon"><Icon name={query ? 'search' : 'folder'} size={24} /></div>
             <h3>{loading || (scanning && !data.projects.length) ? 'プロジェクトを読み込み中'
-              : query || filter !== 'all' ? '一致するプロジェクトがありません' : 'プロジェクトがまだありません'}</h3>
-            {!loading && !scanning && !query && filter === 'all' &&
+              : query || filter !== 'all' || statusFilter !== 'all' ? '一致するプロジェクトがありません' : 'プロジェクトがまだありません'}</h3>
+            {!loading && !scanning && !query && filter === 'all' && statusFilter === 'all' &&
               <button className="button secondary" onClick={() => setModal({ kind: 'new' })}><Icon name="plus" size={16} />新規追加</button>}
           </div>}
           <div className="registry-footer">
@@ -501,6 +547,9 @@ export function App() {
           </div>
         </section>
 
+        {data.exportFailed && <div className="notice error" role="alert">
+          エージェント連携用の JSON を更新できませんでした。「JSON 書き出し」で再試行できます。
+        </div>}
         {notice && <div className={'notice ' + (notice.error ? 'error' : '')} role={notice.error ? 'alert' : 'status'}>
           {!notice.error && <Icon name="check" size={17} />}{notice.text}
           <button className="icon-button" aria-label="通知を閉じる" onClick={() => setNotice(null)}><Icon name="close" size={16} /></button>
@@ -510,7 +559,7 @@ export function App() {
 
     {(modal?.kind === 'new' || modal?.kind === 'edit') &&
       <ProjectEditor project={modal.kind === 'edit' ? modal.project : undefined} commands={data.setupCommands} close={close} onSaved={async keepOpen => {
-        if (modal.kind === 'new') { setFilter('all'); setQuery(''); }
+        if (modal.kind === 'new') { setFilter('all'); setStatusFilter('all'); setQuery(''); }
         if (!keepOpen) close();
         try {
           await refresh();
