@@ -33,3 +33,5 @@ __pycache__/
 /dist/
 /target/
 /src-tauri/gen/
+docs/guides/knowledge-kit-usage.md
+docs/knowledge-kit-usage.md
