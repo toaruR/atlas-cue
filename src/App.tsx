@@ -276,19 +276,19 @@ function SetupCommandEditor({ commands, close, onSaved }: {
         </div>
         {command && <div className="form-grid command-fields">
           <label className="field">名前
-            <input value={command.label} onChange={event => update('label', event.target.value)} disabled={busy} placeholder="例　Knowledge Kit の導入" />
+            <input value={command.label} onChange={event => update('label', event.target.value)} disabled={busy} placeholder="例　ツールキットの導入" />
           </label>
           <label className="field">実行ファイル
             <input value={command.program} onChange={event => update('program', event.target.value)} disabled={busy} placeholder="python" />
           </label>
           <label className="field full-field">作業フォルダー <span className="optional">任意</span>
             <input value={command.workingDirectory} onChange={event => update('workingDirectory', event.target.value)}
-              disabled={busy} placeholder={'D:\\vagrant\\harnesses\\simple'} />
+              disabled={busy} placeholder={'C:\\tools\\my-kit'} />
             <span className="field-hint">空欄の場合は追加フォルダーで実行します。</span>
           </label>
           <label className="field full-field">引数 <span className="optional">1行に1つ</span>
             <textarea value={command.argumentsText} onChange={event => update('argumentsText', event.target.value)}
-              disabled={busy} rows={4} spellCheck={false} placeholder={'install_kit.py\n--enable-verification-promote\n{projectDir}'} />
+              disabled={busy} rows={4} spellCheck={false} placeholder={'install.py\n{projectDir}'} />
             <span className="field-hint"><code>{'{projectDir}'}</code> は追加フォルダーのパスに置き換わります。空白を含む引数も引用符なしで入力できます。</span>
           </label>
         </div>}

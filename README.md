@@ -1,37 +1,41 @@
 # atlas-cue
 
-Codex と Claude Code で作業するプロジェクトのローカル台帳。Tauri、React、Rust、SQLite で動作します。
+[日本語](README.ja.md)
 
-## Windows で使う
+A local ledger for projects you work on with Codex and Claude Code. Built with Tauri, React, Rust, and SQLite.
 
-`target/release/atlas-cue.exe` を起動します。WebView2 ランタイムが必要です。
+![atlas-cue project list](docs/assets/screenshot.png)
 
-- 起動時と「再スキャン」で、直近7日分のローカル履歴から自動登録します。作業フォルダー自身か直下の子フォルダーに Git リポジトリがあれば対象になります。サブモジュールは判定から除きます。「自動登録の設定」から検出範囲を絞れます。
-- Git 内の作業はリポジトリに集約します。履歴に現れたか登録済みの親フォルダーが直下のリポジトリをまとめている場合は、親フォルダーに集約します。Git 条件を満たさなくなった項目は台帳に保持し、一覧と書き出しから外します。
-- 「新規追加」で名前とフォルダーを指定します。詳細画面で目的、目標、現在地、次の一手、リソース・成果物とステータスを編集できます。ステータスは未着手・進行中・対応待ち・保留・完了の5種類で、自動登録時は未設定です。一覧で絞り込みや並び替えができます。
-- 起動時とプロジェクトの登録・更新後に、エージェント連携用の `projects.json` を台帳と同じフォルダーに書き出します。「JSON 書き出し」では再実行と保存先の確認ができます。[ファイル連携と読み取り専用 MCP の設定](docs/spec/project-context-sharing.md)
-- `--mcp-enrich` を設定したエージェントは、`update_project` でユーザーが指定した項目を台帳に保存できます。文書と最近のセッションを参照した空欄補完もできます。[更新用 MCP の設定](docs/spec/project-context-sharing.md#接続エージェントによる台帳の更新)
+## Using it on Windows
 
-### 新規追加時の連動処理
+Launch `target/release/atlas-cue.exe`. The WebView2 runtime is required.
 
-「連動コマンドの設定」で、名前、実行ファイル、作業フォルダー、引数を登録します。引数は1行に1つ入力します。`{projectDir}` は追加先フォルダーの絶対パスに置き換わり、空欄の作業フォルダーも追加先になります。
+- On startup and on **Rescan**, projects are registered automatically from the last 7 days of local history. A working folder qualifies if it, or one of its direct child folders, contains a Git repository. Submodules are ignored. You can narrow the detection scope in **Auto-registration settings**.
+- Work inside Git is grouped by repository. If a parent folder that appears in the history, or is already registered, groups repositories directly beneath it, the work is grouped under that parent folder. Items that no longer meet the Git conditions stay in the ledger but are hidden from the list and the export.
+- **Add new** takes a name and a folder. The detail screen lets you edit purpose, goal, current state, next step, resources/deliverables, and status. There are five statuses: Not started, In progress, Waiting, On hold, and Completed; auto-registered projects start with no status. The list supports filtering and sorting.
+- On startup and after a project is registered or updated, `projects.json` for agent integration is written to the same folder as the ledger. **Export JSON** lets you re-run the export and check the output location. See [File integration and read-only MCP setup](docs/spec/project-context-sharing.md).
+- Agents configured with `--mcp-enrich` can save user-specified fields to the ledger via `update_project`. They can also fill empty fields by referring to documents and recent sessions. See [MCP setup for updates](docs/spec/project-context-sharing.md#接続エージェントによる台帳の更新).
 
-`D:\vagrant\harnesses\simple\install_kit.py` がある環境では、初回に次の設定を登録します。設定画面で変更・削除できます。
+### Commands run on add
 
-| 項目 | 設定値 |
+In **Linked command settings**, register a name, executable, working folder, and arguments. Enter one argument per line. `{projectDir}` is replaced with the absolute path of the folder being added; an empty working folder also defaults to that folder.
+
+Example (running a script that installs a toolkit into the project):
+
+| Field | Value |
 |---|---|
-| 名前 | Knowledge Kit ＋ verification-promote |
-| 作業フォルダー | `D:\vagrant\harnesses\simple` |
-| 実行ファイル | `python` |
-| 引数（各1行） | `install_kit.py` / `--enable-verification-promote` / `{projectDir}` |
+| Name | Install toolkit |
+| Working folder | `C:\tools\my-kit` |
+| Executable | `python` |
+| Arguments (one per line) | `install.py` / `{projectDir}` |
 
-新規追加でフォルダーを指定し、必要なコマンドと「Git リポジトリがなければ初期化する」を選んで「保存して実行」を押します。フォルダー自身または直下に既存のリポジトリがあれば、そのまま登録できます。Git 初期化を選んだ場合は、成功後に登録します。その後、連動コマンドを設定の並び順で実行します。連動コマンドが途中で失敗した場合は、登録と完了済みの処理を保持し、結果画面から未完了の処理を再試行できます。
+In **Add new**, choose a folder, select which of the configured linked commands to run and, optionally, "Initialize a Git repository if none exists", then press **Save and run**. If the folder itself or a direct child already has a repository, it is registered as is. If you chose Git initialization, the project is registered after it succeeds. The linked commands then run in the order they appear in the settings. If a linked command fails partway, the registration and completed steps are kept, and you can retry the remaining steps from the results screen.
 
-台帳は通常 `%LOCALAPPDATA%\dev.toarur.atlas-cue\atlas-cue.sqlite3` に保存します。自動登録が台帳に保存する履歴由来の情報はフォルダー、検出元、最終活動日時です。Codex と Claude Code の会話本文は台帳や JSON に保存しません。
+The ledger is stored as `atlas-cue.sqlite3` in the app's data folder (under `%LOCALAPPDATA%` on Windows). The only history-derived information auto-registration stores is the folder, the detection source, and the last activity time. Conversation contents from Codex and Claude Code are never stored in the ledger or the JSON.
 
-## 開発
+## Development
 
-Node.js、Rust、MSVC の C++ ビルドツール、Windows SDK、WebView2 を用意します。
+Install Node.js, Rust, the MSVC C++ build tools, the Windows SDK, and WebView2.
 
 ```powershell
 npm ci
@@ -39,6 +43,10 @@ npm run tauri dev
 npm run tauri build -- --no-bundle
 ```
 
-`ATLAS_CUE_DATA_DIR` に絶対パスを指定すると、開発時に通常の台帳とは別のデータを使用できます。
+Set `ATLAS_CUE_DATA_DIR` to an absolute path to use data separate from your normal ledger during development.
 
-取り込みには [Agent Session Lens](https://github.com/toaruR/agent-session-lens) の `lens-core` を同梱しています。出典とライセンスは [vendor/lens-core/UPSTREAM.md](vendor/lens-core/UPSTREAM.md) を参照してください。
+Ingestion uses `lens-core` from [Agent Session Lens](https://github.com/toaruR/agent-session-lens), bundled in this repository. See [vendor/lens-core/UPSTREAM.md](vendor/lens-core/UPSTREAM.md) for its source and license.
+
+## License
+
+[MIT](LICENSE)

@@ -13,7 +13,6 @@ use crate::{
 
 pub const PROJECT_DIRECTORY: &str = "{projectDir}";
 const GIT_LABEL: &str = "Git リポジトリを初期化";
-pub const KIT_DIRECTORY: &str = r"D:\vagrant\harnesses\simple";
 const OUTPUT_LIMIT: usize = 4096;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -27,20 +26,6 @@ pub struct SetupCommand {
 }
 
 impl SetupCommand {
-    pub fn example() -> Self {
-        Self {
-            id: "4c1ab005-9970-4c42-acd7-043336358d0b".into(),
-            label: "Knowledge Kit ＋ verification-promote".into(),
-            program: "python".into(),
-            working_directory: KIT_DIRECTORY.into(),
-            args: vec![
-                "install_kit.py".into(),
-                "--enable-verification-promote".into(),
-                PROJECT_DIRECTORY.into(),
-            ],
-        }
-    }
-
     pub fn validate(&mut self) -> Result<()> {
         self.label = self.label.trim().to_owned();
         self.program = self.program.trim().to_owned();

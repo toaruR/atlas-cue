@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::discovery::{self, Observation};
-use crate::setup::{SetupCommand, KIT_DIRECTORY};
+use crate::setup::SetupCommand;
 use crate::snapshot;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
@@ -194,11 +194,6 @@ impl Store {
         let version: u32 = tx
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(db_error)?;
-        if version == 0 {
-            if cfg!(windows) && Path::new(KIT_DIRECTORY).join("install_kit.py").is_file() {
-                insert_setup_command(&tx, &SetupCommand::example())?;
-            }
-        }
         if version < 2 {
             tx.execute(
                 "ALTER TABLE projects ADD COLUMN context_sources TEXT NOT NULL DEFAULT '{}'",
