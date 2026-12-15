@@ -9,6 +9,7 @@ const paths = {
   right: <path d="m9 6 6 6-6 6"/>,
   down: <path d="m6 9 6 6 6-6"/>,
   close: <path d="m6 6 12 12M18 6 6 18"/>,
+  trash: <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>,
   sliders: <><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.3" fill="currentColor"/><circle cx="15" cy="17" r="2.3" fill="currentColor"/></>,
   download: <path d="M12 4v10m-4-4 4 4 4-4M5 16v4h14v-4"/>,
   codex: <><path d="m6 8 4 4-4 4m7 0h5"/><rect x="3" y="4.5" width="18" height="15" rx="4"/></>,

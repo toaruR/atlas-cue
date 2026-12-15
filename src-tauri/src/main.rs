@@ -52,6 +52,11 @@ fn save_project(
 }
 
 #[tauri::command]
+fn delete_project(state: State<'_, AppState>, id: String, expected_updated_at: i64) -> Result<()> {
+    state.store.delete_project(&id, expected_updated_at)
+}
+
+#[tauri::command]
 fn set_setup_commands(
     state: State<'_, AppState>,
     commands: Vec<setup::SetupCommand>,
@@ -193,6 +198,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             dashboard,
             save_project,
+            delete_project,
             set_setup_commands,
             create_project,
             retry_project_setup,

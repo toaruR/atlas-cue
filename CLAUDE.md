@@ -80,3 +80,4 @@ The following protocol applies **ONLY during `strict-goal` workflows** (e.g., re
 - `tauri-plugin-window-state` は 2.2〜2.5 のどれを指定しても tauri 本体が 2.13 に上がり、npm の `@tauri-apps/api`(2.12)と版がずれる。ウィンドウ位置の保存は自前の `src-tauri/src/window_state.rs` で行っている。
 - **Antigravity の DB パスに `#` があると SQLite の URI 解釈でパスが途中で切れる。** 同梱の `lens-core/src/agy.rs` では OS のパスを直接渡し、読み取り専用フラグで開く。上流更新時は `four_providers_enrich_one_durable_project` で確認する。
 - README 用スクショは `ATLAS_CUE_DATA_DIR` に加えて `WEBVIEW2_USER_DATA_FOLDER` も隔離フォルダーにして起動する。WebView2 のデータは実環境と共有され、`localStorage` に保存した絞り込みや検索語がそのまま写る。`mouse_event` などの合成クリックは WebView に届かず、UI 操作で戻すことはできない。
+- **WSL の UNC パスに `lens_core::project::display_path` を使うと表示名に変わり、Git 判定に失敗する。** ファイル操作には `discovery::filesystem_path` を使い、ディストリビューション名より後の大文字・小文字を保持する。

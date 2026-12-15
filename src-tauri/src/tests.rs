@@ -17,6 +17,108 @@ fn repository(path: &Path) {
 }
 
 #[test]
+fn delete_only_removes_ledger_data_and_blocks_reimport_until_manual_registration() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("ledger.sqlite");
+    let folder = temp.path().join("parent");
+    let nested = folder.join("child");
+    repository(&folder);
+    repository(&nested);
+    fs::write(folder.join("main.rs"), "keep this source").unwrap();
+    fs::write(nested.join("work.txt"), "unsaved work").unwrap();
+    let store = Store::open(&db).unwrap();
+    let mut resolver = discovery::FolderResolver::default();
+    let observations = [&folder, &nested].map(|dir| {
+        let repo = resolver.candidate(dir.to_str().unwrap()).unwrap();
+        discovery::Observation {
+            key: repo.key,
+            path: repo.path,
+            name: repo.name,
+            agent: "codex",
+            last_activity: Some(123),
+        }
+    });
+    assert_eq!(store.import(&observations, None).unwrap(), 2);
+    let parent = store
+        .dashboard()
+        .unwrap()
+        .projects
+        .into_iter()
+        .find(|p| p.details.name == "parent")
+        .unwrap();
+    let id = parent.id;
+    let mut draft = parent.details;
+    draft.remaining_tasks = serde_json::from_value(json!([{"title":"作業"}])).unwrap();
+    store.save(Some(&id), draft).unwrap();
+    assert!(store.delete_project(&id, parent.updated_at).is_err());
+    let revision = store.project(&id).unwrap().updated_at;
+    store
+        .append_handoff(
+            &id,
+            revision,
+            serde_json::from_value(json!({"author":"test","summary":"記録"})).unwrap(),
+        )
+        .unwrap();
+    store.delete_project(&id, revision).unwrap();
+    assert!(store.delete_project(&id, revision).is_err());
+    assert!(store.project(&id).is_err());
+    let exported = snapshot::read(&db.with_file_name(snapshot::FILE_NAME)).unwrap();
+    assert_eq!(exported.projects.len(), 1);
+    assert_eq!(exported.projects[0].details.name, "child");
+    assert_eq!(
+        fs::read(folder.join("main.rs")).unwrap(),
+        b"keep this source"
+    );
+    assert_eq!(fs::read(nested.join("work.txt")).unwrap(), b"unsaved work");
+    assert_eq!(
+        fs::read(folder.join(".git/HEAD")).unwrap(),
+        b"ref: refs/heads/main\n"
+    );
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for query in [
+        "SELECT COUNT(*) FROM projects WHERE id = ?1",
+        "SELECT COUNT(*) FROM observations WHERE project_id = ?1",
+        "SELECT COUNT(*) FROM project_handoffs WHERE project_id = ?1",
+    ] {
+        assert_eq!(
+            conn.query_row(query, [&id], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    let store = Store::open_existing(&db).unwrap();
+    assert_eq!(store.import(&observations, None).unwrap(), 0);
+    assert_eq!(store.dashboard().unwrap().projects.len(), 1);
+    let new_id = store
+        .save(
+            None,
+            ProjectDraft {
+                name: "新しい案件".into(),
+                path: observations[0].path.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_ne!(id, new_id);
+    assert!(store
+        .project(&new_id)
+        .unwrap()
+        .details
+        .remaining_tasks
+        .is_empty());
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM scan_exclusions", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(store.import(&observations, None).unwrap(), 0);
+    assert_eq!(store.project(&new_id).unwrap().sources, ["codex"]);
+}
+
+#[test]
 fn remaining_tasks_survive_migration_and_reopen_in_stable_priority_order() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("ledger.sqlite");
@@ -260,6 +362,70 @@ fn gitlinks_are_excluded_and_linked_worktrees_are_eligible() {
         .working_folder(submodule.to_str().unwrap(), &Default::default())
         .unwrap();
     assert_eq!(enclosing.name, "parent");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Set ATLAS_CUE_TEST_WSL_REPO to an existing WSL repo nested in another repo"]
+fn wsl_repositories_are_distinct_in_registration_scan_and_export() {
+    let child = std::env::var("ATLAS_CUE_TEST_WSL_REPO").unwrap();
+    let parent = Path::new(&child).parent().unwrap().to_str().unwrap();
+    assert!(parent.starts_with(r"\\wsl.localhost\"));
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(&temp.path().join("ledger.sqlite")).unwrap();
+    let sessions = temp.path().join("sessions");
+    fs::create_dir(&sessions).unwrap();
+    let alias = child.replacen("wsl.localhost", "wsl$", 1);
+    let timestamp = Utc::now().to_rfc3339();
+    for (name, path) in [("parent", parent), ("child", &alias)] {
+        let draft = ProjectDraft {
+            name: name.into(),
+            path: path.into(),
+            ..Default::default()
+        };
+        setup::create(
+            &store,
+            draft,
+            Selection {
+                initialize_git: false,
+                command_ids: vec![],
+            },
+        )
+        .unwrap();
+        let entry = json!({"timestamp":timestamp, "type":"session_meta", "payload":{
+            "id": name, "cwd": path, "timestamp":timestamp, "source":"cli"
+        }});
+        fs::write(
+            sessions.join(format!("rollout-{name}.jsonl")),
+            format!("{entry}\n"),
+        )
+        .unwrap();
+    }
+    store.set_scan_root(parent).unwrap();
+    let root = store.scan_root().unwrap();
+    let found = discovery::scan(
+        vec![SourceConfig {
+            id: "codex-local".into(),
+            agent: Agent::Codex,
+            root: sessions,
+        }],
+        root.as_deref().map(Path::new),
+        &store.registered_paths().unwrap(),
+    );
+    assert_eq!(found.observations.len(), 2);
+    assert_eq!(
+        store.import(&found.observations, root.as_deref()).unwrap(),
+        0
+    );
+    assert_eq!(store.dashboard().unwrap().projects.len(), 2);
+    let export = snapshot::read(Path::new(&store.export_projects().unwrap())).unwrap();
+    assert_eq!(export.projects.len(), 2);
+    for path in [parent, &child] {
+        assert!(export
+            .projects
+            .iter()
+            .any(|p| p.details.path == path && p.sources == ["codex"]));
+    }
 }
 
 fn cursor_sessions(root: &Path, project: &Path) {

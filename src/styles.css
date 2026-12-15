@@ -190,6 +190,13 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
 .field-hint { margin-top: 8px; color: var(--muted); font-size: 12px; }
 .form-error { border: 1px solid #f1d6d0; border-radius: 6px; padding: 8px 10px; margin-top: 7px; font-size: 12px; }
 .modal-actions { display: flex; align-items: center; justify-content: end; gap: 8px; padding: 12px 21px; background: #fafbfe; border-top: 1px solid var(--line); }
+.delete-link { margin-right: auto; padding: 0 9px; color: #a32929; background: transparent; }
+.delete-link:hover:not(:disabled) { background: #ffeded; }
+.danger { color: white; background: #b52a32; }
+.danger:hover:not(:disabled) { background: #96212a; }
+.delete-project { display: grid; gap: 8px; line-height: 1.7; }
+.delete-target { display: grid; gap: 2px; padding: 10px 13px; margin-bottom: 5px; background: #f5f6fb; border-radius: 8px; overflow-wrap: anywhere; }
+.delete-target span { color: var(--muted); font-size: 12px; }
 .setup-options, .task-editor { min-inline-size: 0; margin: 0; padding: 8px 11px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fafaff; }
 .setup-options legend, .task-editor legend { color: #35415a; font-size: 12px; font-weight: 650; padding: 0 5px; }
 .task-editor .field-hint { margin: 0 0 10px; line-height: 1.6; }

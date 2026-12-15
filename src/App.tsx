@@ -128,8 +128,9 @@ const stepLabels: Record<SetupStep['status'], string> = {
   succeeded: '完了', already_present: '設定済み', failed: '失敗', pending: '未実行',
 };
 
-function ProjectEditor({ project, commands, close, onSaved }: {
+function ProjectEditor({ project, commands, close, onSaved, onDeleted }: {
   project?: Project; commands: SetupCommand[]; close: () => void; onSaved: (keepOpen?: boolean) => Promise<void>;
+  onDeleted: (id: string) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<ProjectDraft>(() => project
     ? { name: project.name, path: project.path, status: project.status, priority: project.priority, purpose: project.purpose, goal: project.goal,
@@ -139,6 +140,7 @@ function ProjectEditor({ project, commands, close, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [selection, setSelection] = useState<SetupSelection>({ initializeGit: false, commandIds: [] });
   const [report, setReport] = useState<Creation | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const hasFolder = Boolean(draft.path.trim());
   const runSetup = hasFolder && (selection.initializeGit || selection.commandIds.length > 0);
   const unfinished = report?.steps.filter(step => step.status === 'failed' || step.status === 'pending') ?? [];
@@ -178,6 +180,37 @@ function ProjectEditor({ project, commands, close, onSaved }: {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (project && confirmDelete) {
+    const cancel = () => { setConfirmDelete(false); setError(''); };
+    const remove = async () => {
+      setBusy(true);
+      setError('');
+      try {
+        await invoke('delete_project', { id: project.id, expectedUpdatedAt: project.updatedAt });
+        await onDeleted(project.id);
+      } catch (failure) {
+        setError(String(failure));
+      } finally {
+        setBusy(false);
+      }
+    };
+    return <Modal key="delete" title="台帳から削除しますか？" close={cancel} busy={busy}>
+      <div className="modal-body delete-project">
+        <div className="delete-target"><strong>{project.name}</strong><span>{project.path}</span></div>
+        <p><strong>元のフォルダー、ソースコード、Git 履歴は残ります。</strong></p>
+        <p>台帳の記録、残タスク、引き継ぎは削除され、元に戻せません。</p>
+        <p>このフォルダーは自動登録の対象から外れます。「新規追加」で再登録できます。</p>
+        {error && <div className="form-error" role="alert">{error}</div>}
+      </div>
+      <div className="modal-actions">
+        <button type="button" className="button secondary" onClick={cancel} disabled={busy}>キャンセル</button>
+        <button type="button" className="button danger" onClick={() => void remove()} disabled={busy}>
+          {busy ? '削除中…' : '台帳から削除'}
+        </button>
+      </div>
+    </Modal>;
   }
 
   return <Modal title={report ? '登録と連動処理の結果' : project ? 'プロジェクトの詳細' : 'プロジェクトを追加'} close={close} busy={busy}>
@@ -246,6 +279,10 @@ function ProjectEditor({ project, commands, close, onSaved }: {
         {error && <div className="form-error" role="alert">{error}</div>}
       </div>}
       <div className="modal-actions">
+        {project && <button type="button" className="button delete-link" disabled={busy}
+          onClick={() => { setError(''); setConfirmDelete(true); }}>
+          <Icon name="trash" size={16} />台帳から削除
+        </button>}
         <button type="button" className="button secondary" onClick={close} disabled={busy}>{report ? '閉じる' : 'キャンセル'}</button>
         {(!report || unfinished.length > 0) && <button type="submit" className="button primary" disabled={busy || !draft.name.trim() || !hasFolder}>
           {busy ? (runSetup ? '実行中…' : '保存中…') : report ? '未完了を再試行' : !project && runSetup ? '保存して実行' : '保存'}
@@ -632,6 +669,11 @@ export function App() {
           await refresh();
           if (!keepOpen) setNotice({ text: 'プロジェクトを保存しました。' });
         } catch (error) { showError(error); }
+      }} onDeleted={async id => {
+        close();
+        setData(previous => ({ ...previous, projects: previous.projects.filter(p => p.id !== id) }));
+        setNotice({ text: '台帳から削除しました。元のフォルダーはそのままです。' });
+        await refresh().catch(showError);
       }} />}
     {modal?.kind === 'commands' && <SetupCommandEditor commands={data.setupCommands} close={close} onSaved={async () => {
       await refresh();

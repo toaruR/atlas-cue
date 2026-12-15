@@ -28,6 +28,8 @@ On startup and when you press **Rescan**, atlas-cue registers projects from the 
 
 In **Add new**, enter a name and a folder. If the folder itself or a direct child already contains a Git repository, it is registered as is.
 
+For WSL, enter a path Windows can open, such as `\\wsl.localhost\Ubuntu\home\dev\app`. The equivalent `\\wsl$\Ubuntu\home\dev\app` path identifies the same folder. Automatic registration also recognizes both forms in local history. If a parent and child are independent Git repositories, you can register each as a separate project.
+
 You can also initialize Git or run commands of your choice when you add a project (linked commands).
 
 1. In **Linked command settings**, register each command's name, executable, working folder, and arguments.
@@ -38,6 +40,12 @@ You can also initialize Git or run commands of your choice when you add a projec
 3. Press **Save and run**. If you chose Git initialization, the project is registered after it succeeds. The selected commands then run in the order they appear in the settings.
 
 If a command fails partway, the registration and completed steps are kept. You can retry the remaining steps from the results screen.
+
+### Removing a project from the ledger
+
+Open the project details, choose **台帳から削除** (Remove from ledger), and confirm the name and folder. The source files, Git history, and separately registered child repositories stay intact.
+
+Deleting the entry permanently removes its notes, tasks, and handoffs. The ledger keeps a path key to prevent automatic registration on later scans. Add the folder manually to register it again and clear the exclusion.
 
 ## Recording project details
 

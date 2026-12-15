@@ -75,7 +75,7 @@ pub fn scan(sources: Vec<SourceConfig>, root: Option<&Path>, registered: &[Strin
                 .flat_map(|session| session.raw_paths.iter().map(String::as_str))
                 .filter(|path| {
                     root.is_none_or(|scope| {
-                        display_path(path)
+                        filesystem_path(path)
                             .is_some_and(|path| path_has_prefix(Path::new(&path), scope))
                     })
                 }),
@@ -166,9 +166,16 @@ pub struct FolderResolver {
 }
 
 impl FolderResolver {
+    pub fn registration_folder(&mut self, raw: &str) -> Result<Folder, &'static str> {
+        let path = canonical_working_directory(raw).ok_or(
+            "フォルダーを開けません。絶対パスとアクセス権を確認してください。WSL の場合はディストリビューション名も確認してください。",
+        )?;
+        self.candidate_at(Path::new(&path))
+            .ok_or("Git リポジトリがあるフォルダーか、その親フォルダーを指定してください。")
+    }
+
     pub fn candidate(&mut self, path: &str) -> Option<Folder> {
-        let path = PathBuf::from(canonical_working_directory(path)?);
-        self.candidate_at(&path)
+        self.registration_folder(path).ok()
     }
 
     fn candidate_at(&mut self, path: &Path) -> Option<Folder> {
@@ -238,15 +245,45 @@ impl FolderResolver {
 
 pub fn folder_key(path: &Path) -> String {
     let path = path.to_string_lossy();
-    if cfg!(windows) {
+    if let Some((distro, tail)) = wsl_share(&path) {
+        // The distribution name is a Windows share, the rest is a Linux path.
+        format!(r"\\wsl.localhost\{}{}", distro.to_lowercase(), tail)
+    } else if cfg!(windows) {
         path.to_lowercase()
     } else {
         path.into_owned()
     }
 }
 
+fn wsl_share(path: &str) -> Option<(&str, &str)> {
+    let (host, share) = path.strip_prefix(r"\\")?.split_once('\\')?;
+    if !host.eq_ignore_ascii_case("wsl.localhost") && !host.eq_ignore_ascii_case("wsl$") {
+        return None;
+    }
+    let (distro, tail) = share.split_at(share.find('\\').unwrap_or(share.len()));
+    (!distro.is_empty()).then_some((distro, tail))
+}
+
+// lens-core uses a label such as "repo (WSL: Ubuntu)" for display, not for I/O.
+fn filesystem_path(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if !raw.starts_with(r"\\") && !raw.starts_with("//") {
+        return display_path(raw);
+    }
+    let path = raw.replace('/', r"\");
+    let path = match path.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None if path.starts_with(r"\\?\") => return display_path(raw),
+        None => path,
+    };
+    match wsl_share(&path) {
+        Some((distro, tail)) => Some(format!(r"\\wsl.localhost\{distro}{tail}")),
+        None => Some(path),
+    }
+}
+
 pub fn canonical_working_directory(raw: &str) -> Option<String> {
-    let display = display_path(raw)?;
+    let display = filesystem_path(raw)?;
     let path = Path::new(&display);
     if !path.is_absolute() || !path.is_dir() {
         return None;
@@ -324,19 +361,51 @@ fn is_submodule(path: &Path) -> bool {
 
 pub fn canonical_directory(path: &Path) -> Option<String> {
     let canonical = path.canonicalize().ok()?;
-    let path = canonical.to_str()?;
-    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
-        return Some(format!(r"\\{unc}"));
-    }
-    display_path(path)
+    filesystem_path(canonical.to_str()?)
 }
 
 fn path_has_prefix(path: &Path, root: &Path) -> bool {
-    if cfg!(windows) {
-        let path = path.to_string_lossy().to_lowercase();
-        let root = root.to_string_lossy().to_lowercase();
-        Path::new(&path).starts_with(Path::new(&root))
-    } else {
-        path.starts_with(root)
+    Path::new(&folder_key(path)).starts_with(folder_key(root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wsl_paths_keep_the_share_and_linux_case() {
+        let repo = r"\\wsl.localhost\Ubuntu\home\dev\Repo";
+        for path in [
+            repo,
+            r"\\wsl$\Ubuntu\home\dev\Repo",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\dev\Repo",
+            "//WSL$/Ubuntu/home/dev/Repo",
+        ] {
+            assert_eq!(filesystem_path(path).as_deref(), Some(repo));
+        }
+        assert_eq!(
+            folder_key(Path::new(repo)),
+            folder_key(Path::new(r"\\wsl$\ubuntu\home\dev\Repo"))
+        );
+        assert_ne!(
+            folder_key(Path::new(repo)),
+            folder_key(Path::new(r"\\wsl$\Ubuntu\home\dev\repo"))
+        );
+        assert_eq!(
+            filesystem_path(r"\\?\UNC\server\share\work").as_deref(),
+            Some(r"\\server\share\work")
+        );
+        assert_eq!(filesystem_path(r"\\?\D:\work").as_deref(), Some(r"D:\work"));
+        #[cfg(windows)]
+        {
+            assert!(path_has_prefix(
+                Path::new(repo),
+                Path::new(r"\\wsl$\ubuntu\home\dev")
+            ));
+            assert!(!path_has_prefix(
+                Path::new(repo),
+                Path::new(r"\\wsl$\Ubuntu\home\Dev")
+            ));
+        }
     }
 }

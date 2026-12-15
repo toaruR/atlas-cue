@@ -221,6 +221,9 @@ impl Store {
                reply_to INTEGER REFERENCES project_handoffs(id)
              );
              CREATE INDEX IF NOT EXISTS handoffs_by_project ON project_handoffs(project_id, path, id);
+             CREATE TABLE IF NOT EXISTS scan_exclusions (
+               path_key TEXT PRIMARY KEY NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS scan_settings (
                id INTEGER PRIMARY KEY CHECK(id = 1), scan_root TEXT, last_scan INTEGER
              );
@@ -519,6 +522,34 @@ impl Store {
             .map(|report| report.project_id)
     }
 
+    pub fn delete_project(&self, id: &str, expected_updated_at: i64) -> Result<()> {
+        let mut conn = self.connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        // Only the ledger owns these rows. Never use the project path as a deletion target.
+        let (key, path): (Option<String>, String) = tx
+            .query_row(
+                "DELETE FROM projects WHERE id = ?1 AND updated_at = ?2 RETURNING path_key, path",
+                params![id, expected_updated_at],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or(
+                "プロジェクトが更新または削除されました。一覧で最新の状態を確認してください。",
+            )?;
+        let key = key.unwrap_or_else(|| discovery::folder_key(Path::new(&path)));
+        tx.execute(
+            "INSERT OR IGNORE INTO scan_exclusions (path_key) VALUES (?1)",
+            [key],
+        )
+        .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        let _ = self.publish_snapshot(&mut conn);
+        Ok(())
+    }
+
     pub fn save_at_revision(
         &self,
         id: Option<&str>,
@@ -570,9 +601,7 @@ impl Store {
             );
         }
         let mut resolver = discovery::FolderResolver::default();
-        let folder = resolver
-            .candidate(path)
-            .ok_or("Git リポジトリがあるフォルダーか、その親フォルダーを指定してください。")?;
+        let folder = resolver.registration_folder(path)?;
         let path = folder.path;
         let key = folder.key;
         let owner: Option<String> = tx
@@ -655,6 +684,8 @@ impl Store {
                 (id, now)
             }
         };
+        tx.execute("DELETE FROM scan_exclusions WHERE path_key = ?1", [&key])
+            .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
         let snapshot_updated = self.publish_snapshot(&mut conn).is_ok();
         Ok(SaveReport {
@@ -686,7 +717,9 @@ impl Store {
             added += tx
                 .execute(
                     "INSERT INTO projects (id, name, path, path_key, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(path_key) DO NOTHING",
+                     SELECT ?1, ?2, ?3, ?4, ?5
+                     WHERE NOT EXISTS (SELECT 1 FROM scan_exclusions WHERE path_key = ?4)
+                     ON CONFLICT(path_key) DO NOTHING",
                     params![id, observation.name, observation.path, observation.key, now],
                 )
                 .map_err(db_error)?;
