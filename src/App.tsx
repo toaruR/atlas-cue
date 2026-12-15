@@ -27,8 +27,33 @@ const names = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
 
 type Filter = 'all' | Source | 'manual';
 type Sort = 'updated' | 'activity' | 'name' | 'status';
-type StatusFilter = 'all' | 'unset' | ProjectStatus;
-type ModalState = { kind: 'new' | 'settings' | 'commands' } | { kind: 'edit'; project: Project } | { kind: 'export'; path: string };
+type StatusKey = 'unset' | ProjectStatus;
+/** 空配列はすべてのステータスを表す。 */
+type StatusFilter = StatusKey[];
+type ViewState = { filter: Filter; statusFilter: StatusFilter; query: string; sort: Sort };
+
+const VIEW_KEY = 'atlas-cue.view';
+const defaultView: ViewState = { filter: 'all', statusFilter: [], query: '', sort: 'updated' };
+
+/** 前回終了時の絞り込み・検索・並び順を読み込む。値が壊れていれば既定値に戻す。 */
+function loadView(): ViewState {
+  try {
+    const saved: Partial<Record<keyof ViewState, unknown>> = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}');
+    const statuses: unknown[] = ['unset', ...projectStatuses.map(item => item.value)];
+    // 旧形式(単一の文字列)も読み込む。
+    const savedStatuses: unknown[] = Array.isArray(saved.statusFilter) ? saved.statusFilter : [saved.statusFilter];
+    return {
+      filter: filters.some(item => item.id === saved.filter) ? saved.filter as Filter : defaultView.filter,
+      statusFilter: statuses.filter(status => savedStatuses.includes(status)) as StatusFilter,
+      query: typeof saved.query === 'string' ? saved.query : defaultView.query,
+      sort: ['updated', 'activity', 'name', 'status'].includes(saved.sort as string) ? saved.sort as Sort : defaultView.sort,
+    };
+  } catch {
+    return defaultView;
+  }
+}
+
+type ModalState ={ kind: 'new' | 'settings' | 'commands' } | { kind: 'edit'; project: Project } | { kind: 'export'; path: string };
 
 const filters: { id: Filter; label: string; icon: 'grid' | 'codex' | 'claude' | 'edit' }[] = [
   { id: 'all', label: 'すべてのプロジェクト', icon: 'grid' },
@@ -225,7 +250,10 @@ function SetupCommandEditor({ commands, close, onSaved }: {
   const [selected, setSelected] = useState<string | null>(commands[0]?.id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
   const command = draft.find(item => item.id === selected);
+  const suspicious = draft.filter(item => suspiciousArguments(item.argumentsText).length > 0);
+  const needsConfirm = suspicious.length > 0 && !confirmed;
 
   function add() {
     const id = crypto.randomUUID();
@@ -241,10 +269,16 @@ function SetupCommandEditor({ commands, close, onSaved }: {
 
   function update(field: 'label' | 'program' | 'workingDirectory' | 'argumentsText', value: string) {
     setDraft(draft.map(item => item.id === selected ? { ...item, [field]: value } : item));
+    if (field === 'argumentsText') setConfirmed(false);
   }
 
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (needsConfirm) {
+      setConfirmed(true);
+      setSelected(suspicious[0].id);
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -292,6 +326,11 @@ function SetupCommandEditor({ commands, close, onSaved }: {
             <span className="field-hint"><code>{'{projectDir}'}</code> は追加フォルダーのパスに置き換わります。空白を含む引数も引用符なしで入力できます。</span>
           </label>
         </div>}
+        {confirmed && suspicious.length > 0 && <div className="form-error" role="alert">
+          次の行は複数の引数を1行にまとめているように見えます。各行がそのまま1つの引数として渡されるため、分ける場合は改行してください。このままでよければもう一度「設定を保存」を押してください。
+          <ul>{suspicious.flatMap(item => suspiciousArguments(item.argumentsText)
+            .map(line => <li key={item.id + line}>{item.label || '名称未入力'}: <code>{line}</code></li>))}</ul>
+        </div>}
         {error && <div className="form-error" role="alert">{error}</div>}
       </div>
       <div className="modal-actions">
@@ -302,6 +341,12 @@ function SetupCommandEditor({ commands, close, onSaved }: {
       </div>
     </form>
   </Modal>;
+}
+
+/** 空白の後にオプションや {projectDir} が続く行は、複数の引数を1行に書いた可能性が高い。 */
+function suspiciousArguments(text: string): string[] {
+  return text.split(/\r?\n/u).map(line => line.trim())
+    .filter(line => /\s(?:--?[A-Za-z]|\{projectDir\})/u.test(line));
 }
 
 function ScopeEditor({ root, days, close, onSaved }: {
@@ -347,10 +392,11 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [filter, setFilter] = useState<Filter>('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [query, setQuery] = useState('');
-  const [sort, setSort] = useState<Sort>('updated');
+  const [view] = useState(loadView);
+  const [filter, setFilter] = useState<Filter>(view.filter);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(view.statusFilter);
+  const [query, setQuery] = useState(view.query);
+  const [sort, setSort] = useState<Sort>(view.sort);
   const [modal, setModal] = useState<ModalState | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -409,6 +455,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_KEY, JSON.stringify({ filter, statusFilter, query, sort } satisfies ViewState));
+    } catch { /* 保存できなくても表示は続ける */ }
+  }, [filter, statusFilter, query, sort]);
+
+  useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || modal) return;
       if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return;
@@ -439,7 +491,7 @@ export function App() {
   const keywords = normalizeSearch(query.trim()).split(/\s+/u).filter(Boolean);
   const visible = data.projects.filter(project => {
     if (!filterMatches(project, filter)) return false;
-    if (statusFilter !== 'all' && statusFilter !== (project.status ?? 'unset')) return false;
+    if (statusFilter.length && !statusFilter.includes(project.status ?? 'unset')) return false;
     const haystack = normalizeSearch([project.name, project.path, project.purpose, project.goal,
       project.progress, project.nextStep, project.links, statusLabel(project.status),
       ...project.sources.map(source => sourceLabels[source])].join('\n'));
@@ -450,7 +502,7 @@ export function App() {
 
   return <div className="app-shell">
     <aside className="sidebar">
-      <div className="brand"><img src={brand} alt="" width="39" height="39" /><span>atlas-cue</span></div>
+      <div className="brand"><img src={brand} alt="" width="28" height="28" /><span>atlas-cue</span></div>
       <nav className="navigation" aria-label="プロジェクトを絞り込む">
         {filters.map(item => <button className={'nav-item ' + (filter === item.id ? 'selected' : '')}
           key={item.id} type="button" onClick={() => setFilter(item.id)} aria-pressed={filter === item.id} title={item.label}>
@@ -473,24 +525,6 @@ export function App() {
 
     <main className="workspace">
       <div className="workspace-inner">
-        <header className="page-header">
-          <div><h1>プロジェクト</h1><p>目的、現在地、次にやることを管理</p></div>
-          <div className="header-actions">
-            <button className="button secondary" onClick={() => void scan()} disabled={scanning || loading}>
-              <span className={scanning ? 'spin' : ''}><Icon name="refresh" size={16} /></span>{scanning ? 'スキャン中…' : '再スキャン'}
-            </button>
-            <button className="button primary" onClick={() => setModal({ kind: 'new' })}>
-              <Icon name="plus" size={17} />新規追加
-            </button>
-          </div>
-        </header>
-
-        <div className="metrics" aria-label="登録件数">
-          <Metric label="登録プロジェクト" count={counts.all} icon="folder" tone="all" onClick={() => setFilter('all')} />
-          <Metric label="Codex" count={counts.codex} icon="codex" tone="codex" onClick={() => setFilter('codex')} />
-          <Metric label="Claude Code" count={counts.claude} icon="claude" tone="claude" onClick={() => setFilter('claude')} />
-        </div>
-
         <section className="registry" aria-labelledby="result-heading">
           <div className="registry-header">
             <div className="result-title"><h2 id="result-heading">{resultTitle}</h2><span>{visible.length}</span></div>
@@ -501,18 +535,20 @@ export function App() {
                   value={query} onChange={event => setQuery(event.target.value)} />
                 {!query && <kbd>/</kbd>}
               </label>
-              <label className="sort-box">
-                <select aria-label="ステータスで絞り込む" value={statusFilter} onChange={event => setStatusFilter(event.target.value as StatusFilter)}>
-                  <option value="all">全ステータス</option><option value="unset">未設定</option>
-                  {projectStatuses.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
-                </select><Icon name="down" size={14} />
-              </label>
+              <StatusPicker value={statusFilter} onChange={setStatusFilter} />
               <label className="sort-box">
                 <select aria-label="並び替え" value={sort} onChange={event => setSort(event.target.value as Sort)}>
                   <option value="updated">台帳の更新順</option><option value="activity">最終活動順</option><option value="name">名前順</option>
                   <option value="status">ステータス順</option>
                 </select><Icon name="down" size={14} />
               </label>
+              <button className="button secondary square-button" onClick={() => void scan()} disabled={scanning || loading}
+                title={scanning ? 'スキャン中…' : '再スキャン'} aria-label={scanning ? 'スキャン中' : '再スキャン'}>
+                <span className={scanning ? 'spin' : ''}><Icon name="refresh" size={16} /></span>
+              </button>
+              <button className="button primary" onClick={() => setModal({ kind: 'new' })}>
+                <Icon name="plus" size={17} />新規追加
+              </button>
             </div>
           </div>
 
@@ -536,8 +572,8 @@ export function App() {
           </table> : <div className="empty">
             <div className="empty-icon"><Icon name={query ? 'search' : 'folder'} size={24} /></div>
             <h3>{loading || (scanning && !data.projects.length) ? 'プロジェクトを読み込み中'
-              : query || filter !== 'all' || statusFilter !== 'all' ? '一致するプロジェクトがありません' : 'プロジェクトがまだありません'}</h3>
-            {!loading && !scanning && !query && filter === 'all' && statusFilter === 'all' &&
+              : query || filter !== 'all' || statusFilter.length > 0 ? '一致するプロジェクトがありません' : 'プロジェクトがまだありません'}</h3>
+            {!loading && !scanning && !query && filter === 'all' && !statusFilter.length &&
               <button className="button secondary" onClick={() => setModal({ kind: 'new' })}><Icon name="plus" size={16} />新規追加</button>}
           </div>}
           <div className="registry-footer">
@@ -559,7 +595,7 @@ export function App() {
 
     {(modal?.kind === 'new' || modal?.kind === 'edit') &&
       <ProjectEditor project={modal.kind === 'edit' ? modal.project : undefined} commands={data.setupCommands} close={close} onSaved={async keepOpen => {
-        if (modal.kind === 'new') { setFilter('all'); setStatusFilter('all'); setQuery(''); }
+        if (modal.kind === 'new') { setFilter('all'); setStatusFilter([]); setQuery(''); }
         if (!keepOpen) close();
         try {
           await refresh();
@@ -587,12 +623,51 @@ export function App() {
   </div>;
 }
 
-function Metric({ label, count, icon, tone, onClick }: {
-  label: string; count: number; icon: 'folder' | Source; tone: string; onClick: () => void;
-}) {
-  return <button type="button" className="metric" onClick={onClick}>
-    <span className={'metric-icon ' + tone}><Icon name={icon} size={19} /></span>
-    <span className="metric-text"><span className="metric-label">{label}</span><strong>{count}</strong></span>
-    <span className="metric-arrow"><Icon name="right" size={15} /></span>
-  </button>;
+const statusChoices: { value: StatusKey; label: string }[] = [{ value: 'unset', label: '未設定' }, ...projectStatuses];
+
+function StatusPicker({ value, onChange }: { value: StatusFilter; onChange: (next: StatusFilter) => void }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const pointer = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', pointer);
+    document.addEventListener('keydown', key);
+    return () => {
+      document.removeEventListener('pointerdown', pointer);
+      document.removeEventListener('keydown', key);
+    };
+  }, [open]);
+
+  function toggle(status: StatusKey) {
+    const next = value.includes(status) ? value.filter(item => item !== status) : [...value, status];
+    // 全部選んだ状態は「全ステータス」と同じなので空に戻す。
+    onChange(next.length === statusChoices.length ? [] : statusChoices.map(item => item.value).filter(item => next.includes(item)));
+  }
+
+  const summary = !value.length ? '全ステータス'
+    : value.length <= 2 ? value.map(status => statusChoices.find(item => item.value === status)!.label).join('・')
+    : value.length + ' 件のステータス';
+
+  return <div className="status-picker" ref={root}>
+    <button type="button" className={'sort-box status-trigger ' + (value.length ? 'active' : '')} aria-haspopup="true" aria-expanded={open}
+      aria-label={'ステータスで絞り込む: ' + summary} onClick={() => setOpen(!open)}>
+      <span>{summary}</span><Icon name="down" size={14} />
+    </button>
+    {open && <div className="status-menu" role="group" aria-label="表示するステータス">
+      <label className="status-option">
+        <input type="checkbox" checked={!value.length} onChange={() => onChange([])} />全ステータス
+      </label>
+      <hr />
+      {statusChoices.map(item => <label className="status-option" key={item.value}>
+        <input type="checkbox" checked={value.includes(item.value)} onChange={() => toggle(item.value)} />{item.label}
+      </label>)}
+    </div>}
+  </div>;
 }

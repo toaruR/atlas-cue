@@ -77,3 +77,5 @@ The following protocol applies **ONLY during `strict-goal` workflows** (e.g., re
 - Windows の Codex サンドボックスでは、127.0.0.1 への接続が `EACCES` になり、DevTools の接続確認で起動済みの atlas-cue を失敗と判定することがある。`ATLAS_CUE_DATA_DIR` で隔離した台帳の `scan_settings.last_scan` を読み、アプリの起動と自動登録を確認できる。
 - Windows の Codex サンドボックスで Knowledge Kit の導入を dry-run すると、別チェックアウト内の `git -C` がアクセス拒否になり、`固定 revision を確認できません` と返ることがある。サブモジュールを再初期化する前に、Git のアクセス権と隔離環境外の dry-run 結果を確認する。
 <!-- knowledge-kit:end section=gotchas -->
+- `tauri-plugin-window-state` は 2.2〜2.5 のどれを指定しても tauri 本体が 2.13 に上がり、npm の `@tauri-apps/api`(2.12)と版がずれる。ウィンドウ位置の保存は自前の `src-tauri/src/window_state.rs` で行っている。
+- README 用スクショは `ATLAS_CUE_DATA_DIR` に加えて `WEBVIEW2_USER_DATA_FOLDER` も隔離フォルダーにして起動する。WebView2 のデータは実環境と共有され、`localStorage` に保存した絞り込みや検索語がそのまま写る。`mouse_event` などの合成クリックは WebView に届かず、UI 操作で戻すことはできない。

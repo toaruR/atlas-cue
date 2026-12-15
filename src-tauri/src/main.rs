@@ -8,6 +8,7 @@ mod snapshot;
 mod store;
 #[cfg(test)]
 mod tests;
+mod window_state;
 
 use std::{
     path::{Path, PathBuf},
@@ -184,6 +185,9 @@ fn main() {
                 scan_lock: Mutex::new(()),
                 setup_lock: Mutex::new(()),
             });
+            if let Some(window) = app.get_webview_window("main") {
+                window_state::restore(&window, &dir);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
