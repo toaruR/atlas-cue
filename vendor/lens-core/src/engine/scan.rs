@@ -2,7 +2,7 @@
 
 use super::sources::matches_source;
 use super::{Engine, Parser, TrackedFile};
-use crate::model::SourceState;
+use crate::model::{Agent, SourceState};
 use crate::reader::Cursor;
 use chrono::Utc;
 use std::collections::BTreeSet;
@@ -47,7 +47,8 @@ impl Engine {
             }
             let mut matched = 0u64;
             let mut denied = false;
-            for entry in walkdir::WalkDir::new(&src.root).max_depth(5) {
+            let cursor_db = src.agent == Agent::Cursor;
+            for entry in walkdir::WalkDir::new(&src.root).max_depth(if cursor_db { 1 } else { 5 }) {
                 let entry = match entry {
                     Ok(e) => e,
                     Err(e) => {
@@ -68,12 +69,13 @@ impl Engine {
                 match self.files.get(&path) {
                     Some(tf) => {
                         let size = meta.as_ref().map(|m| m.len());
-                        if Some(tf.cursor.size) != size || tf.cursor.mtime != mtime {
+                        // A shared database can change in the WAL alone. Refresh on reconciliation too.
+                        if cursor_db || Some(tf.cursor.size) != size || tf.cursor.mtime != mtime {
                             self.dirty.insert(path.clone());
                         }
                         seen.insert(path);
                     }
-                    None if recent => {
+                    None if recent || cursor_db => {
                         self.files.insert(
                             path.clone(),
                             TrackedFile { source: idx, cursor: Cursor::default(), parser: Parser::new(src.agent, &path), read_error: None },

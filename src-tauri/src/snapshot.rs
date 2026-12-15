@@ -145,17 +145,19 @@ impl StatusDefinitions {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     schema_version: u32,
-    exported_at: Timestamp,
+    pub exported_at: Timestamp,
+    pub last_scan_at: Option<Timestamp>,
     #[serde(skip_deserializing, default = "StatusDefinitions::current")]
     status_definitions: StatusDefinitions,
     pub projects: Vec<ExportedProject>,
 }
 
 impl Snapshot {
-    pub fn current(projects: Vec<Project>) -> Self {
+    pub fn current(projects: Vec<Project>, last_scan: Option<i64>) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             exported_at: Timestamp(Utc::now().timestamp_millis()),
+            last_scan_at: last_scan.map(Timestamp),
             status_definitions: StatusDefinitions::current(),
             projects: projects.into_iter().map(ExportedProject::from).collect(),
         }
@@ -174,11 +176,10 @@ pub fn read(path: &Path) -> io::Result<Snapshot> {
     Ok(snapshot)
 }
 
-pub fn write(path: &Path, projects: Vec<Project>) -> io::Result<()> {
-    let snapshot = Snapshot::current(projects);
+pub fn write(path: &Path, snapshot: &Snapshot) -> io::Result<()> {
     let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer_pretty(&mut file, &snapshot)?;
+    serde_json::to_writer_pretty(&mut file, snapshot)?;
     file.write_all(b"\n")?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;

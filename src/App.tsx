@@ -1,13 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
+import { TaskEditor, TaskSummary } from './RemainingTasks';
 import { emptyDraft, type Creation, type Dashboard, type Project, type ProjectDraft, type ProjectStatus, type ScanReport, type SetupCommand, type SetupSelection, type SetupStep, type Source } from './types';
 import brand from './brand.png';
 
 const initial: Dashboard = {
   projects: [], setupCommands: [], scanRoot: null, lastScan: null, lookbackDays: 7, exportFailed: false,
 };
-const sourceLabels: Record<Source, string> = { codex: 'Codex', claude: 'Claude Code' };
+const sourceLabels: Record<Source, string> = {
+  codex: 'Codex', claude: 'Claude Code', agy: 'Antigravity', cursor: 'Cursor',
+};
 const projectStatuses: { value: ProjectStatus; label: string; order: number }[] = [
   { value: 'not_started', label: '未着手', order: 1 },
   { value: 'in_progress', label: '進行中', order: 0 },
@@ -26,7 +29,7 @@ const dateTime = new Intl.DateTimeFormat('ja-JP', {
 const names = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
 
 type Filter = 'all' | Source | 'manual';
-type Sort = 'updated' | 'activity' | 'name' | 'status';
+type Sort = 'updated' | 'activity' | 'name' | 'status' | 'priority' | 'priorityDesc';
 type StatusKey = 'unset' | ProjectStatus;
 /** 空配列はすべてのステータスを表す。 */
 type StatusFilter = StatusKey[];
@@ -46,7 +49,7 @@ function loadView(): ViewState {
       filter: filters.some(item => item.id === saved.filter) ? saved.filter as Filter : defaultView.filter,
       statusFilter: statuses.filter(status => savedStatuses.includes(status)) as StatusFilter,
       query: typeof saved.query === 'string' ? saved.query : defaultView.query,
-      sort: ['updated', 'activity', 'name', 'status'].includes(saved.sort as string) ? saved.sort as Sort : defaultView.sort,
+      sort: ['updated', 'activity', 'name', 'status', 'priority', 'priorityDesc'].includes(saved.sort as string) ? saved.sort as Sort : defaultView.sort,
     };
   } catch {
     return defaultView;
@@ -55,10 +58,9 @@ function loadView(): ViewState {
 
 type ModalState ={ kind: 'new' | 'settings' | 'commands' } | { kind: 'edit'; project: Project } | { kind: 'export'; path: string };
 
-const filters: { id: Filter; label: string; icon: 'grid' | 'codex' | 'claude' | 'edit' }[] = [
+const filters: { id: Filter; label: string; icon: 'grid' | Source | 'edit' }[] = [
   { id: 'all', label: 'すべてのプロジェクト', icon: 'grid' },
-  { id: 'codex', label: 'Codex', icon: 'codex' },
-  { id: 'claude', label: 'Claude Code', icon: 'claude' },
+  ...(Object.keys(sourceLabels) as Source[]).map(id => ({ id, label: sourceLabels[id], icon: id })),
   { id: 'manual', label: '検出元なし', icon: 'edit' },
 ];
 
@@ -77,6 +79,11 @@ function normalizeSearch(value: string) {
 }
 
 function sortProjects(a: Project, b: Project, sort: Sort) {
+  if ((sort === 'priority' || sort === 'priorityDesc') && a.priority !== b.priority) {
+    if (a.priority === null) return 1;
+    if (b.priority === null) return -1;
+    return sort === 'priority' ? a.priority - b.priority : b.priority - a.priority;
+  }
   const order = sort === 'updated' ? b.updatedAt - a.updatedAt
     : sort === 'activity' ? (b.lastActivity ?? 0) - (a.lastActivity ?? 0)
     : sort === 'status' ? statusOrder(a.status) - statusOrder(b.status) : 0;
@@ -125,8 +132,8 @@ function ProjectEditor({ project, commands, close, onSaved }: {
   project?: Project; commands: SetupCommand[]; close: () => void; onSaved: (keepOpen?: boolean) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<ProjectDraft>(() => project
-    ? { name: project.name, path: project.path, status: project.status, purpose: project.purpose, goal: project.goal,
-      progress: project.progress, nextStep: project.nextStep, links: project.links }
+    ? { name: project.name, path: project.path, status: project.status, priority: project.priority, purpose: project.purpose, goal: project.goal,
+      progress: project.progress, nextStep: project.nextStep, remainingTasks: project.remainingTasks, links: project.links }
     : { ...emptyDraft });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -193,7 +200,7 @@ function ProjectEditor({ project, commands, close, onSaved }: {
             : <span className="source-badge manual">検出元なし</span>}</span>
           <span>最終活動 {project.lastActivity ? dateTime.format(project.lastActivity) : '—'}</span>
         </div>}
-        <label className="field">プロジェクト名
+        <label className="field full-field">プロジェクト名
           <input autoFocus value={draft.name} required placeholder="例　atlas-cue" disabled={busy}
             onChange={event => setDraft({ ...draft, name: event.target.value })} />
         </label>
@@ -203,6 +210,10 @@ function ProjectEditor({ project, commands, close, onSaved }: {
             <option value="">未設定</option>
             {projectStatuses.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
           </select>
+        </label>
+        <label className="field">プロジェクトの優先順位 <span className="optional">1が最優先</span>
+          <input type="number" min={1} max={65535} step={1} placeholder="未設定" value={draft.priority ?? ''} disabled={busy}
+            onChange={event => setDraft({ ...draft, priority: event.target.value === '' ? null : event.target.valueAsNumber })} />
         </label>
         <label className="field full-field">フォルダー
           <input value={draft.path} required placeholder={'D:\\vagrant\\atlas-cue'} disabled={busy}
@@ -231,6 +242,7 @@ function ProjectEditor({ project, commands, close, onSaved }: {
           <textarea value={draft[key]} placeholder={placeholder} rows={2} disabled={busy}
             onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
         </label>)}
+        <TaskEditor tasks={draft.remainingTasks} busy={busy} onChange={remainingTasks => setDraft({ ...draft, remainingTasks })} />
         {error && <div className="form-error" role="alert">{error}</div>}
       </div>}
       <div className="modal-actions">
@@ -371,7 +383,7 @@ function ScopeEditor({ root, days, close, onSaved }: {
   return <Modal title="自動登録の設定" close={close} busy={busy}>
     <form onSubmit={event => void save(event)}>
       <div className="modal-body">
-        <p className="modal-note">Codex と Claude Code の直近 {days} 日分の履歴から、自身または直下に Git リポジトリがあるフォルダーを登録します。</p>
+        <p className="modal-note">{Object.values(sourceLabels).join('、')} の直近 {days} 日分のローカル履歴から、自身または直下に Git リポジトリがあるフォルダーを登録します。</p>
         <label className="field">検出範囲 <span className="optional">任意</span>
           <input autoFocus value={path} placeholder={'D:\\vagrant'} disabled={busy}
             onChange={event => setPath(event.target.value)} />
@@ -494,6 +506,7 @@ export function App() {
     if (statusFilter.length && !statusFilter.includes(project.status ?? 'unset')) return false;
     const haystack = normalizeSearch([project.name, project.path, project.purpose, project.goal,
       project.progress, project.nextStep, project.links, statusLabel(project.status),
+      ...project.remainingTasks.map(task => task.title),
       ...project.sources.map(source => sourceLabels[source])].join('\n'));
     return keywords.every(keyword => haystack.includes(keyword));
   }).sort((a, b) => sortProjects(a, b, sort));
@@ -540,6 +553,8 @@ export function App() {
                 <select aria-label="並び替え" value={sort} onChange={event => setSort(event.target.value as Sort)}>
                   <option value="updated">台帳の更新順</option><option value="activity">最終活動順</option><option value="name">名前順</option>
                   <option value="status">ステータス順</option>
+                  <option value="priority">優先順位 ↑</option>
+                  <option value="priorityDesc">優先順位 ↓</option>
                 </select><Icon name="down" size={14} />
               </label>
               <button className="button secondary square-button" onClick={() => void scan()} disabled={scanning || loading}
@@ -553,7 +568,19 @@ export function App() {
           </div>
 
           {visible.length > 0 ? <table className="projects">
-            <thead><tr><th>プロジェクト名</th><th>ステータス</th><th>検出元</th><th className="activity-date">最終活動</th><th aria-label="詳細" /></tr></thead>
+            <thead><tr>
+              <th>プロジェクト名</th>
+              <th className="priority-column" scope="col"
+                aria-sort={sort === 'priority' ? 'ascending' : sort === 'priorityDesc' ? 'descending' : 'none'}>
+                <button type="button" className="priority-sort"
+                  title={sort === 'priority' ? '優先順位の降順に並べ替え' : '優先順位の昇順に並べ替え（1が最優先）'}
+                  onClick={() => setSort(sort === 'priority' ? 'priorityDesc' : 'priority')}>
+                  優先順位<span aria-hidden="true">{sort === 'priority' ? '↑' : sort === 'priorityDesc' ? '↓' : '↕'}</span>
+                </button>
+              </th>
+              <th className="status-column">ステータス</th><th className="source-column">検出元</th>
+              <th className="activity-date">最終活動</th><th aria-label="詳細" />
+            </tr></thead>
             <tbody>{visible.map(project => <tr key={project.id} onClick={() => void openProject(project.id)}>
               <td><div className="project-identity">
                 <span className={'project-monogram tone-' + (project.name.codePointAt(0)! % 4)} aria-hidden="true">{initials(project.name)}</span>
@@ -561,8 +588,12 @@ export function App() {
                   <button className="project-name" type="button">{project.name}</button>
                   {project.path && <div className="project-path" title={project.path}>{project.path}</div>}
                   {!project.path && project.purpose && <div className="project-path">{project.purpose}</div>}
+                  <TaskSummary tasks={project.remainingTasks} />
                 </div>
               </div></td>
+              <td className="priority-column">{project.priority === null
+                ? <span className="priority-unset">未設定</span>
+                : <span className="project-priority">{project.priority}</span>}</td>
               <td className="project-status">{statusLabel(project.status)}</td>
               <td><div className="row-sources">{project.sources.length ? project.sources.map(source =>
                 <SourceBadge source={source} key={source} />) : <span className="source-badge manual">—</span>}</div></td>

@@ -9,10 +9,11 @@ pub enum Agent {
     Codex,
     #[serde(rename = "agy")]
     Antigravity,
+    Cursor,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 3] = [Agent::ClaudeCode, Agent::Codex, Agent::Antigravity];
+    pub const ALL: [Agent; 4] = [Agent::ClaudeCode, Agent::Codex, Agent::Antigravity, Agent::Cursor];
 }
 
 
@@ -219,6 +220,7 @@ pub mod v5 {
             Agent::ClaudeCode => "claude",
             Agent::Codex => "codex",
             Agent::Antigravity => "agy",
+            Agent::Cursor => "cursor",
         };
         format!("wsl:{distro}:{a}")
     }
@@ -246,6 +248,8 @@ pub mod v5 {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub last_updated_at: Option<String>,
         pub last_updated_source: TimeSource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub last_user_message: Option<String>,
         pub updating: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub updating_confidence: Option<Confidence>,

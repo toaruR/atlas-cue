@@ -13,6 +13,8 @@ const paths = {
   download: <path d="M12 4v10m-4-4 4 4 4-4M5 16v4h14v-4"/>,
   codex: <><path d="m6 8 4 4-4 4m7 0h5"/><rect x="3" y="4.5" width="18" height="15" rx="4"/></>,
   claude: <path d="M12 3.5v17M7 5l10 14M4 8l16 8M3.5 12h17M4 16l16-8M7 19 17 5"/>,
+  agy: <path d="M3 18c5 0 5-12 9-12s4 12 9 12M9 15l3-3 3 3"/>,
+  cursor: <path d="m4 4 16 7-7 2-2 7zM13 13l6 6"/>,
   edit: <path d="m14.5 6.5 3 3M5 19l4-.8 10-10a1.9 1.9 0 0 0-2.7-2.7l-10 10z"/>,
   clock: <><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></>,
   check: <path d="m5 12 4 4L19 6"/>,

@@ -11,6 +11,30 @@ impl Engine {
     pub(super) fn process_file(&mut self, path: &Path) -> bool {
         let Some(tf) = self.files.get_mut(path) else { return false };
         let agent = self.sources[tf.source].agent;
+        if agent == Agent::Cursor {
+            let cutoff = self.clock.now().checked_sub(self.max_age).map(chrono::DateTime::from);
+            match crate::cursor::load(path, cutoff) {
+                Ok(sessions) => {
+                    tf.parser = Parser::Cursor(sessions);
+                    tf.read_error = None;
+                    self.scans[tf.source].state = Some(crate::model::SourceState::Ok);
+                }
+                Err(e) => {
+                    // Keep the last snapshot on a transient lock, but never report it as fresh.
+                    tf.read_error = Some(std::io::ErrorKind::Other);
+                    self.scans[tf.source].state = Some(if matches!(e, rusqlite::Error::InvalidQuery) {
+                        crate::model::SourceState::UnsupportedSchema
+                    } else {
+                        crate::model::SourceState::Error
+                    });
+                    for session in tf.parser.sessions_mut() {
+                        session.degraded = true;
+                        session.last_record_unreadable = true;
+                    }
+                }
+            }
+            return false;
+        }
         if agent == Agent::Antigravity {
             return self.process_agy_file(path);
         }

@@ -52,7 +52,7 @@ struct Session {
     last_assistant_message: Option<String>,
 }
 
-pub fn collect(project: Project, engine: &mut Engine) -> Evidence {
+pub fn collect(project: Project, engine: &mut Engine, include_when_complete: bool) -> Evidence {
     let missing_fields: Vec<_> = ContextField::ALL
         .into_iter()
         .filter(|field| field.value(&project.details).trim().is_empty())
@@ -63,7 +63,7 @@ pub fn collect(project: Project, engine: &mut Engine) -> Evidence {
         documents: Vec::new(),
         sessions: Vec::new(),
     };
-    if evidence.missing_fields.is_empty() {
+    if evidence.missing_fields.is_empty() && !include_when_complete {
         return evidence;
     }
     let path = &evidence.project.details.path;

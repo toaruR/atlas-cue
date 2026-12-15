@@ -338,6 +338,12 @@ impl Aggregator {
                     crate::claude::knowledge_candidate(uid, ordinal, text, &observed_at)
                 }
                 Agent::Codex => crate::codex::knowledge_candidate(uid, ordinal, text, &observed_at),
+                Agent::Cursor if input.state.turn == Some(Some(crate::session::TurnEnd::Complete))
+                    && input.state.turn_reason != "pending action" =>
+                {
+                    crate::knowledge_extract::verified_step("cursor", uid, ordinal, text, &observed_at)
+                }
+                Agent::Cursor => None,
                 Agent::Antigravity => {
                     crate::agy::knowledge_candidate(uid, ordinal, text, &observed_at)
                 }
@@ -739,12 +745,23 @@ impl Aggregator {
             self.rows.remove(key);
             return;
         }
+        // Follow the session order shown in the detail pane. A delegated task is
+        // not a user request. Sanitize once here, before caching or emitting rows.
+        let last_user_message = ordered.iter().find_map(|(uid, _)| {
+            let state = &self.table.get(uid)?.input.state;
+            if !matches!(state.kind, SessionKind::TopLevel | SessionKind::Fork) {
+                return None;
+            }
+            let text = state.last_user.as_deref()?.trim();
+            (!text.is_empty()).then(|| san(text))
+        });
         let row = ProjectActivity {
             key: key.to_string(),
             name,
             origin,
             last_updated_at: last.map(|(t, _)| t.to_rfc3339()),
             last_updated_source: last.map_or(TimeSource::FileMtime, |(_, s)| s),
+            last_user_message,
             updating,
             updating_confidence: (updating && conf == Confidence::Low).then_some(Confidence::Low),
             origin_available,

@@ -9,6 +9,7 @@ pub mod clock;
 pub mod clock_offset;
 pub mod codex;
 pub mod consts;
+mod cursor;
 pub mod distro;
 pub mod engine;
 pub mod ipc;

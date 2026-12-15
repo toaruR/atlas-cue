@@ -1,14 +1,22 @@
-export type Source = 'codex' | 'claude';
+export type Source = 'codex' | 'claude' | 'agy' | 'cursor';
 export type ProjectStatus = 'not_started' | 'in_progress' | 'waiting' | 'on_hold' | 'completed';
+
+export type RemainingTask = {
+  title: string;
+  importance: 'high' | 'medium' | 'low' | null;
+  priority: number | null;
+};
 
 export type ProjectDraft = {
   name: string;
   path: string;
   status: ProjectStatus | null;
+  priority: number | null;
   purpose: string;
   goal: string;
   progress: string;
   nextStep: string;
+  remainingTasks: RemainingTask[];
   links: string;
 };
 
@@ -58,5 +66,5 @@ export type ScanReport = {
 };
 
 export const emptyDraft: ProjectDraft = {
-  name: '', path: '', status: null, purpose: '', goal: '', progress: '', nextStep: '', links: '',
+  name: '', path: '', status: null, priority: null, purpose: '', goal: '', progress: '', nextStep: '', remainingTasks: [], links: '',
 };

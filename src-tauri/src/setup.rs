@@ -96,9 +96,7 @@ pub struct Creation {
 }
 
 pub fn create(store: &Store, draft: ProjectDraft, selection: Selection) -> Result<Creation> {
-    if draft.name.trim().is_empty() {
-        return Err("プロジェクト名を入力してください。".into());
-    }
+    draft.validate()?;
     let mut plan = prepare(store, &draft.path, selection)?;
     let mut steps = Vec::new();
     if let Some(step) = plan.run_git() {

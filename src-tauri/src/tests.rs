@@ -17,6 +17,75 @@ fn repository(path: &Path) {
 }
 
 #[test]
+fn remaining_tasks_survive_migration_and_reopen_in_stable_priority_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("ledger.sqlite");
+    let folder = temp.path().join("project");
+    repository(&folder);
+    let store = Store::open(&db).unwrap();
+    let draft = ProjectDraft {
+        name: "案件".into(),
+        priority: std::num::NonZeroU16::new(7),
+        path: folder.to_string_lossy().into_owned(),
+        progress: "以前の記録".into(),
+        remaining_tasks: serde_json::from_value(json!([
+            {"title":"順位なし","importance":"high"},
+            {"title":"重要度なし","priority":1},
+            {"title":"同順位A","priority":1,"importance":"medium"},
+            {"title":"高","priority":1,"importance":"high"},
+            {"title":"同順位B","priority":1,"importance":"medium"},
+            {"title":"最後の順位","priority":65535}
+        ]))
+        .unwrap(),
+        ..Default::default()
+    };
+    let id = store.save(None, draft).unwrap();
+    drop(store);
+    let store = Store::open_existing(&db).unwrap();
+    let details = store.project(&id).unwrap().details;
+    assert_eq!(details.priority.unwrap().get(), 7);
+    let tasks = details.remaining_tasks;
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "高",
+            "同順位A",
+            "同順位B",
+            "重要度なし",
+            "最後の順位",
+            "順位なし"
+        ]
+    );
+    drop(store);
+
+    // Simulate a v4 ledger with tasks and the old two-agent constraint.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE projects DROP COLUMN priority;
+         DROP TABLE observations;
+         CREATE TABLE observations (
+           project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+           agent TEXT NOT NULL CHECK(agent IN ('codex','claude')), last_activity INTEGER,
+           PRIMARY KEY(project_id, agent)
+         );
+         INSERT INTO observations SELECT id, 'codex', 42 FROM projects;
+         PRAGMA user_version = 4;",
+    )
+    .unwrap();
+    drop(conn);
+    let store = Store::open_existing(&db).unwrap();
+    let migrated = store.project(&id).unwrap();
+    assert_eq!(migrated.sources, ["codex"]);
+    assert_eq!(migrated.last_activity, Some(42));
+    assert_eq!(migrated.details.progress, "以前の記録");
+    assert_eq!(migrated.details.remaining_tasks.len(), 6);
+    assert!(migrated.details.priority.is_none());
+}
+
+#[test]
 fn discovery_groups_known_wrapper_repositories_and_ignores_deeper_or_unversioned_folders() {
     let temp = tempfile::tempdir().unwrap();
     let wrapper = temp.path().join("project");
@@ -193,18 +262,91 @@ fn gitlinks_are_excluded_and_linked_worktrees_are_eligible() {
     assert_eq!(enclosing.name, "parent");
 }
 
+fn cursor_sessions(root: &Path, project: &Path) {
+    let db = rusqlite::Connection::open(root.join("state.vscdb")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE composerHeaders (composerId TEXT PRIMARY KEY, value TEXT,
+         createdAt INTEGER, lastUpdatedAt INTEGER, isSubagent INTEGER, isArchived INTEGER);
+         CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);",
+    )
+    .unwrap();
+    let now = Utc::now().timestamp_millis();
+    for (id, time, subagent) in [
+        ("main", now, false),
+        ("child", now, true),
+        ("old", 1, false),
+    ] {
+        let header = json!({"workspaceIdentifier":{"uri":{"scheme":"file","fsPath":project}}});
+        db.execute(
+            "INSERT INTO composerHeaders VALUES (?1,?2,?3,?3,?4,0)",
+            rusqlite::params![id, header.to_string(), time, subagent],
+        )
+        .unwrap();
+        let composer =
+            json!({"status":"completed","fullConversationHeadersOnly":[{"type":1,"bubbleId":"b"}]});
+        let bubble = json!({"text": format!("CURSOR_SENTINEL_{id}")});
+        db.execute(
+            "INSERT INTO cursorDiskKV VALUES (?1,?2),(?3,?4)",
+            rusqlite::params![
+                format!("composerData:{id}"),
+                composer.to_string(),
+                format!("bubbleId:{id}:b"),
+                bubble.to_string()
+            ],
+        )
+        .unwrap();
+    }
+}
+
+fn antigravity_session(root: &Path, project: &Path) {
+    // Protobuf length-delimited fields for the workspace URI and the user message.
+    fn field(tag: &[u8], bytes: &[u8]) -> Vec<u8> {
+        let mut data = tag.to_vec();
+        let mut len = bytes.len();
+        while len >= 128 {
+            data.push((len as u8) | 128);
+            len >>= 7;
+        }
+        data.push(len as u8);
+        data.extend(bytes);
+        data
+    }
+    let db = rusqlite::Connection::open(root.join("sample.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE trajectory_metadata_blob (data BLOB);
+         CREATE TABLE steps (idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);"
+    ).unwrap();
+    let path = project
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace(' ', "%20");
+    let uri = format!("file:///{}", path.trim_start_matches('/'));
+    db.execute(
+        "INSERT INTO trajectory_metadata_blob VALUES (?1)",
+        [field(&[0x3a], uri.as_bytes())],
+    )
+    .unwrap();
+    let prompt = field(&[0x9a, 0x01], &field(&[0x12], b"AGY_SENTINEL"));
+    db.execute("INSERT INTO steps VALUES (0,14,3,NULL,?1)", [prompt])
+        .unwrap();
+}
+
 #[test]
-fn both_providers_enrich_one_durable_project() {
+fn four_providers_enrich_one_durable_project() {
     let data = tempfile::tempdir().unwrap();
     let workspace = data.path().join("workspace");
-    let project = workspace.join("sample");
+    let project = workspace.join("sample project");
     let nested = project.join("src");
     let codex = data.path().join("codex");
     let claude = data.path().join("claude");
-    for path in [nested.clone(), codex.clone(), claude.clone()] {
+    let cursor = data.path().join("cursor");
+    let agy = data.path().join("agy #1");
+    for path in [&nested, &codex, &claude, &cursor, &agy] {
         fs::create_dir_all(path).unwrap();
     }
     repository(&project);
+    cursor_sessions(&cursor, &project);
+    antigravity_session(&agy, &nested);
     let timestamp = Utc::now().to_rfc3339();
     fs::write(
         codex.join("rollout-sample.jsonl"),
@@ -246,6 +388,21 @@ fn both_providers_enrich_one_durable_project() {
                 agent: Agent::ClaudeCode,
                 root: claude.clone(),
             },
+            SourceConfig {
+                id: "cursor-local".into(),
+                agent: Agent::Cursor,
+                root: cursor.clone(),
+            },
+            SourceConfig {
+                id: "agy-local".into(),
+                agent: Agent::Antigravity,
+                root: agy.clone(),
+            },
+            SourceConfig {
+                id: "agy-ide".into(),
+                agent: Agent::Antigravity,
+                root: data.path().join("missing"),
+            },
         ]
     };
     let db = data.path().join("test.sqlite");
@@ -264,7 +421,8 @@ fn both_providers_enrich_one_durable_project() {
     store.set_scan_root(workspace.to_str().unwrap()).unwrap();
     let root = store.scan_root().unwrap().unwrap();
     let found = discovery::scan(sources(), Some(Path::new(&root)), &[]);
-    assert_eq!(found.observations.len(), 2);
+    assert_eq!(found.observations.len(), 4);
+    assert_eq!(found.unavailable_sources, 0);
     assert_eq!(
         discovery::scan(sources(), Some(&claude), &[])
             .observations
@@ -274,7 +432,7 @@ fn both_providers_enrich_one_durable_project() {
     assert_eq!(store.import(&found.observations, Some(&root)).unwrap(), 1);
     let initial = store.dashboard().unwrap().projects.pop().unwrap();
     let id = initial.id;
-    assert_eq!(initial.sources, ["claude", "codex"]);
+    assert_eq!(initial.sources, ["agy", "claude", "codex", "cursor"]);
     assert!(initial.last_activity.is_some());
     let exported = snapshot::read(&snapshot_path)
         .unwrap()
@@ -291,15 +449,21 @@ fn both_providers_enrich_one_durable_project() {
     let evidence = evidence::collect(
         store.project(&id).unwrap(),
         &mut discovery::recent_engine(sources()),
+        false,
     );
     let evidence = serde_json::to_string(&evidence).unwrap();
     assert!(evidence.contains("PROVIDER_TRANSCRIPT_SENTINEL"));
+    assert!(evidence.contains("AGY_SENTINEL"));
+    assert!(evidence.contains("CURSOR_SENTINEL_main"));
+    assert!(!evidence.contains("CURSOR_SENTINEL_child"));
+    assert!(!evidence.contains("CURSOR_SENTINEL_old"));
     assert!(!evidence.contains("UNRELATED_SESSION_SENTINEL"));
     assert!(!fs::read_to_string(&snapshot_path)
         .unwrap()
         .contains("PROVIDER_TRANSCRIPT_SENTINEL"));
     let manual = ProjectDraft {
         name: "名前を変更".into(),
+        priority: std::num::NonZeroU16::new(3),
         purpose: "目的を記録".into(),
         status: Some(ProjectStatus::InProgress),
         ..initial.details
@@ -330,11 +494,12 @@ fn both_providers_enrich_one_durable_project() {
     assert_eq!(saved.projects.len(), 1);
     let contents = fs::read_to_string(&snapshot_path).unwrap();
     assert!(contents.contains("目的を記録"));
-    assert!(!contents.contains("PROVIDER_TRANSCRIPT_SENTINEL"));
+    assert!(!contents.contains("SENTINEL"));
     let imported = saved.projects.iter().find(|entry| entry.id == id).unwrap();
     assert_eq!(imported.details.name, "名前を変更");
     assert_eq!(imported.details.purpose, "目的を記録");
-    assert_eq!(imported.sources, ["claude", "codex"]);
+    assert_eq!(imported.sources, ["agy", "claude", "codex", "cursor"]);
+    assert_eq!(imported.details.priority.unwrap().get(), 3);
     assert!(!serde_json::to_string(&saved)
         .unwrap()
         .contains("PROVIDER_TRANSCRIPT_SENTINEL"));

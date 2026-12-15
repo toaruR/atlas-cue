@@ -31,6 +31,11 @@ pub fn default_sources() -> Vec<SourceConfig> {
     ];
     if let Some(appdata) = env_dir("APPDATA") {
         sources.push(SourceConfig {
+            id: "cursor-local".into(),
+            agent: Agent::Cursor,
+            root: appdata.join("Cursor").join("User").join("globalStorage"),
+        });
+        sources.push(SourceConfig {
             id: CLAUDE_APP_REMOTE.into(),
             agent: Agent::ClaudeCode,
             root: appdata.join("Claude").join("local-agent-mode-sessions"),
@@ -74,5 +79,6 @@ pub(super) fn matches_source(src: &SourceConfig, path: &Path) -> bool {
         Agent::ClaudeCode => name.ends_with(".jsonl"),
         Agent::Codex => name.starts_with("rollout-") && name.ends_with(".jsonl"),
         Agent::Antigravity => name.ends_with(".db"),
+        Agent::Cursor => name == crate::cursor::DB && path.parent() == Some(src.root.as_path()),
     }
 }

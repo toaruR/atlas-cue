@@ -102,9 +102,17 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
 
 .projects { width: 100%; border-spacing: 0; table-layout: fixed; text-align: left; }
 .projects th { padding: 10px 12px; background: #f7f8fc; color: #555f75; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-weight: 650; font-size: 11px; }
-.projects th:first-child { width: 43%; }
-.projects th:nth-child(2) { width: 86px; }
-.projects th:nth-child(3) { width: 28%; }
+.projects th.priority-column { width: 92px; padding-block: 0; }
+.priority-column { text-align: center; font-variant-numeric: tabular-nums; }
+.priority-sort {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 100%; padding: 9px 0;
+  border: 0; background: transparent; color: inherit; white-space: nowrap;
+}
+.priority-sort span { font-size: 13px; }
+.priority-sort:hover, .priority-column[aria-sort="ascending"], .priority-column[aria-sort="descending"] { color: var(--accent-dark); }
+.projects th.status-column { width: 90px; }
+.projects th.source-column { width: 26%; }
+.projects th.activity-date { width: 110px; }
 .project-status { font-size: 12px; white-space: nowrap; }
 .projects th:last-child { width: 35px; }
 .projects th:first-child, .projects td:first-child { padding-left: 19px; }
@@ -121,12 +129,15 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
 .tone-2 { background: #e5f2ee; color: #326e61; }
 .tone-3 { background: #f9ede7; color: #a65439; }
 .project-text { min-width: 0; display: grid; gap: 3px; }
+.project-priority { display: inline-block; min-width: 28px; font-size: 12px; font-weight: 650; padding: 2px 6px; border-radius: 5px; background: #fff2d7; color: #80550b; }
+.priority-unset { font-size: 11px; color: var(--muted); }
 .project-name {
   display: block; min-width: 0; width: fit-content; max-width: 100%; padding: 0;
   background: transparent; color: #202a42; border: 0; font-weight: 670; font-size: 13px;
   text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.project-path { color: #69748a; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-path, .task-summary { color: #69748a; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-summary { color: var(--accent-dark); }
 .row-sources, .editor-meta > span:first-child { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .source-badge {
   display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; border-radius: 5px; border: 1px solid transparent;
@@ -134,6 +145,9 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
 }
 .source-badge.codex { background: #eaf6f1; color: #17644e; border-color: #dbeee4; }
 .source-badge.claude { background: #fcf0ea; color: #944c36; border-color: #f4e4db; }
+.source-badge.agy { background: #e5f2fc; color: #345d95; border-color: #d6e7f7; }
+.source-badge.cursor { background: #edf0f6; color: #35415a; border-color: #e1e5ee; }
+.editor-meta > span:last-child { flex: none; }
 .source-badge.manual { background: #f0f2f7; color: #687389; border-color: #edf0f4; }
 .activity-date { color: #596780; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .table-arrow { color: #929bb0; }
@@ -176,8 +190,12 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
 .field-hint { margin-top: 8px; color: var(--muted); font-size: 12px; }
 .form-error { border: 1px solid #f1d6d0; border-radius: 6px; padding: 8px 10px; margin-top: 7px; font-size: 12px; }
 .modal-actions { display: flex; align-items: center; justify-content: end; gap: 8px; padding: 12px 21px; background: #fafbfe; border-top: 1px solid var(--line); }
-.setup-options { min-inline-size: 0; margin: 0; padding: 8px 11px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fafaff; }
-.setup-options legend { color: #35415a; font-size: 12px; font-weight: 650; padding: 0 5px; }
+.setup-options, .task-editor { min-inline-size: 0; margin: 0; padding: 8px 11px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fafaff; }
+.setup-options legend, .task-editor legend { color: #35415a; font-size: 12px; font-weight: 650; padding: 0 5px; }
+.task-editor .field-hint { margin: 0 0 10px; line-height: 1.6; }
+.task-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px 92px auto; gap: 8px; align-items: end; margin-bottom: 10px; }
+.task-row .icon-button { height: 36px; color: var(--muted); }
+.task-editor .button { min-height: 31px; padding: 0 10px; font-size: 12px; color: var(--accent-dark); }
 .setup-option { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12px; }
 .setup-option input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; }
 .setup-options:disabled .setup-option { color: var(--muted); }
@@ -211,9 +229,12 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
   .nav-item span:not(.nav-count), .sidebar-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .nav-count { position: absolute; top: 1px; right: 2px; font-size: 9px; min-width: 13px; }
   .workspace-inner { padding: 21px 14px; }
-  .projects th:first-child { width: 40%; }
-  .projects th:nth-child(2) { width: 70px; }
-  .projects th:nth-child(3) { width: 29%; }
+}
+@media (max-width: 950px) {
+  .projects th.priority-column { width: 76px; }
+  .projects th.status-column { width: 72px; }
+  .projects th.source-column { width: 23%; }
+  .projects th.activity-date { width: 90px; }
   .projects th:last-child { width: 24px; }
   .projects td, .projects th { padding-inline: 6px; }
   .projects th:first-child, .projects td:first-child { padding-left: 10px; }
@@ -224,8 +245,10 @@ kbd { font: 11px "Segoe UI", sans-serif; display: grid; place-items: center; bor
 }
 @media (max-width: 570px) {
   .project-monogram, .table-arrow, .projects th:last-child, .activity-date { display: none; }
-  .projects th:first-child { width: auto; }
+  .projects th.source-column { width: 108px; }
   .form-grid { grid-template-columns: 1fr; }
+  .task-row { grid-template-columns: 1fr 1fr auto; }
+  .task-row .field:first-child { grid-column: 1 / -1; }
   .registry-tools { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) {

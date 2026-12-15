@@ -33,7 +33,17 @@ pub struct Discovery {
 pub fn local_sources() -> Vec<SourceConfig> {
     default_sources()
         .into_iter()
-        .filter(|source| matches!(source.id.as_str(), "codex-local" | "claude-local"))
+        .filter(|source| {
+            matches!(
+                source.id.as_str(),
+                "codex-local"
+                    | "claude-local"
+                    | "cursor-local"
+                    | "agy-local"
+                    | "agy-cli"
+                    | "agy-ide"
+            )
+        })
         .collect()
 }
 
@@ -42,7 +52,12 @@ pub fn scan(sources: Vec<SourceConfig>, root: Option<&Path>, registered: &[Strin
     let unavailable_sources = snapshot
         .sources
         .iter()
-        .filter(|source| !matches!(source.state, SourceState::Ok | SourceState::Empty))
+        .filter(|source| {
+            !matches!(
+                source.state,
+                SourceState::Ok | SourceState::Empty | SourceState::NotInstalled
+            )
+        })
         .count();
 
     let mut folders = BTreeMap::new();
@@ -70,7 +85,8 @@ pub fn scan(sources: Vec<SourceConfig>, root: Option<&Path>, registered: &[Strin
         let agent = match session.agent {
             Agent::Codex => "codex",
             Agent::ClaudeCode => "claude",
-            Agent::Antigravity => continue,
+            Agent::Antigravity => "agy",
+            Agent::Cursor => "cursor",
         };
         let last_activity = session
             .timestamps
@@ -110,12 +126,29 @@ pub fn recent_engine(sources: Vec<SourceConfig>) -> Engine {
 
 pub fn refresh_sessions(engine: &mut Engine) -> Snapshot {
     engine.rescan();
+    engine.poll_hot();
     engine.process_all();
-    engine.snapshot(Utc::now())
+    let now = Utc::now();
+    let mut snapshot = engine.snapshot(now);
+    // A recently touched database can still contain old conversations.
+    let cutoff = now - chrono::TimeDelta::days(LOOKBACK_DAYS as i64);
+    snapshot.sessions.retain(|session| {
+        session
+            .timestamps
+            .last_active_at
+            .as_deref()
+            .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+            .is_none_or(|time| time >= cutoff)
+    });
+    snapshot
 }
 
 pub fn is_project_session(session: &UnifiedSession) -> bool {
-    session.hierarchy.parent_uid.is_none() && session.hierarchy.kind != SessionKind::Automated
+    session.hierarchy.parent_uid.is_none()
+        && matches!(
+            session.hierarchy.kind,
+            SessionKind::TopLevel | SessionKind::Fork
+        )
 }
 
 #[derive(Clone)]

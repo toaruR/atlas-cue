@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    num::NonZeroU16,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -16,6 +17,8 @@ use crate::discovery::{self, Observation};
 use crate::setup::SetupCommand;
 use crate::snapshot;
 
+pub mod handoffs;
+
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
@@ -24,11 +27,45 @@ pub struct ProjectDraft {
     pub name: String,
     pub path: String,
     pub status: Option<ProjectStatus>,
+    pub priority: Option<NonZeroU16>,
     pub purpose: String,
     pub goal: String,
     pub progress: String,
     pub next_step: String,
+    pub remaining_tasks: Vec<RemainingTask>,
     pub links: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemainingTask {
+    pub title: String,
+    pub importance: Option<Importance>,
+    pub priority: Option<NonZeroU16>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "lowercase")]
+pub enum Importance {
+    High,
+    Medium,
+    Low,
+}
+
+impl ProjectDraft {
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err("プロジェクト名を入力してください。".into());
+        }
+        if self
+            .remaining_tasks
+            .iter()
+            .any(|task| task.title.trim().is_empty())
+        {
+            return Err("残タスクの内容を入力してください。".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -177,6 +214,13 @@ impl Store {
                agent TEXT NOT NULL CHECK (agent IN ('codex', 'claude')), last_activity INTEGER,
                PRIMARY KEY (project_id, agent)
              );
+             CREATE TABLE IF NOT EXISTS project_handoffs (
+               id INTEGER PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+               path TEXT NOT NULL, created_at INTEGER NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL,
+               verification TEXT, blocker TEXT, next_step TEXT, question TEXT,
+               reply_to INTEGER REFERENCES project_handoffs(id)
+             );
+             CREATE INDEX IF NOT EXISTS handoffs_by_project ON project_handoffs(project_id, path, id);
              CREATE TABLE IF NOT EXISTS scan_settings (
                id INTEGER PRIMARY KEY CHECK(id = 1), scan_root TEXT, last_scan INTEGER
              );
@@ -210,6 +254,33 @@ impl Store {
             )
             .map_err(db_error)?;
             tx.pragma_update(None, "user_version", 3)
+                .map_err(db_error)?;
+        }
+        if version < 4 {
+            tx.execute(
+                "ALTER TABLE projects ADD COLUMN remaining_tasks TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )
+            .map_err(db_error)?;
+            tx.pragma_update(None, "user_version", 4)
+                .map_err(db_error)?;
+        }
+        if version < 5 {
+            // Rebuild the table to widen its agent CHECK without losing past observations.
+            tx.execute_batch(
+                "ALTER TABLE projects ADD COLUMN priority INTEGER CHECK (priority BETWEEN 1 AND 65535);
+                 ALTER TABLE observations RENAME TO observations_v4;
+                 CREATE TABLE observations (
+                   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                   agent TEXT NOT NULL CHECK (agent IN ('codex', 'claude', 'agy', 'cursor')),
+                   last_activity INTEGER, PRIMARY KEY (project_id, agent)
+                 );
+                 INSERT INTO observations (project_id, agent, last_activity)
+                   SELECT project_id, agent, last_activity FROM observations_v4;
+                 DROP TABLE observations_v4;",
+            )
+            .map_err(db_error)?;
+            tx.pragma_update(None, "user_version", 5)
                 .map_err(db_error)?;
         }
         tx.commit().map_err(db_error)?;
@@ -251,8 +322,10 @@ impl Store {
         visible_project(&*self.connection()?, id)
     }
 
-    pub fn projects(&self) -> Result<Vec<Project>> {
-        visible_projects(&*self.connection()?)
+    pub fn snapshot(&self) -> Result<snapshot::Snapshot> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction().map_err(db_error)?;
+        current_snapshot(&tx)
     }
 
     pub fn registered_paths(&self) -> Result<Vec<String>> {
@@ -360,7 +433,7 @@ impl Store {
             let tx = conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(db_error)?;
-            snapshot::write(&self.snapshot_path, visible_projects(&tx)?).map_err(|error| {
+            snapshot::write(&self.snapshot_path, &current_snapshot(&tx)?).map_err(|error| {
                 eprintln!("atlas-cue export: {error}");
                 "JSON を書き出せませんでした。".to_owned()
             })?;
@@ -449,13 +522,25 @@ impl Store {
     pub fn save_at_revision(
         &self,
         id: Option<&str>,
-        draft: ProjectDraft,
+        mut draft: ProjectDraft,
         expected_updated_at: Option<i64>,
     ) -> Result<SaveReport> {
+        draft.validate()?;
         let name = draft.name.trim();
-        if name.is_empty() {
-            return Err("プロジェクト名を入力してください。".into());
+        for task in &mut draft.remaining_tasks {
+            task.title = task.title.trim().to_owned();
         }
+        // Unranked tasks come last. Preserve input order when both fields tie.
+        draft.remaining_tasks.sort_by_key(|task| {
+            (
+                task.priority.is_none(),
+                task.priority,
+                task.importance.is_none(),
+                task.importance,
+            )
+        });
+        let tasks = serde_json::to_string(&draft.remaining_tasks)
+            .map_err(|_| "残タスクを保存できませんでした。")?;
         let path = draft.path.trim();
         let mut conn = self.connection()?;
         let tx = conn
@@ -527,7 +612,7 @@ impl Store {
                     .query_row(
                         "UPDATE projects SET name = ?2, path = ?3, path_key = ?4, purpose = ?5,
                        goal = ?6, progress = ?7, next_step = ?8, links = ?9,
-                       updated_at = MAX(?10, updated_at + 1), status = ?11,
+                       updated_at = MAX(?10, updated_at + 1), status = ?11, remaining_tasks = ?12, priority = ?13,
                        context_sources = json_remove(context_sources,
                          CASE WHEN purpose <> ?5 THEN '$.purpose' ELSE '$.__unchanged' END,
                          CASE WHEN goal <> ?6 THEN '$.goal' ELSE '$.__unchanged' END,
@@ -545,7 +630,9 @@ impl Store {
                             draft.next_step.trim(),
                             draft.links.trim(),
                             now,
-                            status
+                            status,
+                            tasks,
+                            draft.priority.map(NonZeroU16::get)
                         ],
                         |row| row.get(0),
                     )
@@ -559,10 +646,11 @@ impl Store {
             None => {
                 let id = Uuid::new_v4().to_string();
                 tx.execute(
-                    "INSERT INTO projects (id, name, path, path_key, purpose, goal, progress, next_step, links, updated_at, status)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "INSERT INTO projects (id, name, path, path_key, purpose, goal, progress, next_step, links, updated_at, status, remaining_tasks, priority)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![id, name, path, key, draft.purpose.trim(), draft.goal.trim(),
-                            draft.progress.trim(), draft.next_step.trim(), draft.links.trim(), now, status],
+                            draft.progress.trim(), draft.next_step.trim(), draft.links.trim(), now, status, tasks,
+                            draft.priority.map(NonZeroU16::get)],
                 ).map_err(db_error)?;
                 (id, now)
             }
@@ -622,6 +710,20 @@ impl Store {
     }
 }
 
+fn current_snapshot(conn: &Connection) -> Result<snapshot::Snapshot> {
+    let last_scan = conn
+        .query_row(
+            "SELECT last_scan FROM scan_settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    Ok(snapshot::Snapshot::current(
+        visible_projects(conn)?,
+        last_scan,
+    ))
+}
+
 fn visible_project(conn: &Connection, id: &str) -> Result<Project> {
     visible_projects(conn)?
         .into_iter()
@@ -652,7 +754,7 @@ fn read_projects(conn: &Connection) -> Result<Vec<Project>> {
     let mut query = conn
         .prepare(
             "SELECT p.id, p.name, p.path, p.purpose, p.goal, p.progress, p.next_step, p.links,
-                    p.updated_at, GROUP_CONCAT(o.agent), MAX(o.last_activity), p.context_sources, p.status
+                    p.updated_at, GROUP_CONCAT(o.agent), MAX(o.last_activity), p.context_sources, p.status, p.remaining_tasks, p.priority
              FROM projects p LEFT JOIN observations o ON p.id = o.project_id
              GROUP BY p.id ORDER BY p.updated_at DESC, p.name, p.id",
         )
@@ -665,14 +767,6 @@ fn read_projects(conn: &Connection) -> Result<Vec<Project>> {
                 .flat_map(|value| value.split(',').map(str::to_owned))
                 .collect();
             sources.sort();
-            let context_sources =
-                serde_json::from_str(&row.get::<_, String>(11)?).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        11,
-                        rusqlite::types::Type::Text,
-                        Box::new(error),
-                    )
-                })?;
             Ok(Project {
                 id: row.get(0)?,
                 details: ProjectDraft {
@@ -686,16 +780,31 @@ fn read_projects(conn: &Connection) -> Result<Vec<Project>> {
                     goal: row.get(4)?,
                     progress: row.get(5)?,
                     next_step: row.get(6)?,
+                    remaining_tasks: read_json(row, 13)?,
+                    priority: row.get::<_, Option<u16>>(14)?.and_then(NonZeroU16::new),
                     links: row.get(7)?,
                 },
                 updated_at: row.get(8)?,
                 sources,
                 last_activity: row.get(10)?,
-                context_sources,
+                context_sources: read_json(row, 11)?,
             })
         })
         .map_err(db_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(&row.get::<_, String>(index)?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
 }
 
 fn insert_setup_command(conn: &Connection, command: &SetupCommand) -> Result<()> {

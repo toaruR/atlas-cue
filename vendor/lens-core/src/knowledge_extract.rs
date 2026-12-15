@@ -45,6 +45,38 @@ pub struct KnowledgeCandidate {
     pub evidence: Vec<CandidateEvidence>,
 }
 
+/// Evidence for adapters whose records are ordered steps in a database.
+pub(crate) fn verified_step(
+    source: &str,
+    session_uid: &str,
+    step: u64,
+    text: &str,
+    observed_at: &str,
+) -> Option<KnowledgeCandidate> {
+    let lower = text.to_ascii_lowercase();
+    let verified = [
+        "test passed",
+        "tests passed",
+        "exit 0",
+        "verified",
+        "confirmed",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    (step > 0 && verified).then(|| KnowledgeCandidate {
+        claim: text.to_owned(),
+        kind: KnowledgeKind::Fact,
+        confidence: 0.9,
+        evidence: vec![CandidateEvidence {
+            session_uid: session_uid.to_owned(),
+            source: source.to_owned(),
+            locator: format!("step:{step}"),
+            excerpt: text.to_owned(),
+            observed_at: observed_at.to_owned(),
+        }],
+    })
+}
+
 /// Candidate after pure validation and evidence sanitation; safe to pass to the store layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SafeKnowledgeCandidate {

@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-A local ledger app for keeping track of the projects you work on with Codex and Claude Code. It registers projects automatically from your recent work history and lets you record each project's purpose, current state, and next step. Agents can read what you record through MCP or a JSON file.
+A local ledger app for keeping track of the projects you work on with Codex, Claude Code, Antigravity, and Cursor. It registers projects automatically from your recent work history and lets you record each project's purpose, current state, and next step. Agents can read what you record through MCP or a JSON file.
 
 Built with Tauri, React, Rust, and SQLite.
 
@@ -22,6 +22,7 @@ On startup and when you press **Rescan**, atlas-cue registers projects from the 
 - Work inside Git is grouped by repository. If a parent folder that groups repositories directly beneath it appears in the history or is already registered, the work is grouped under that parent folder instead.
 - Items that no longer meet the Git conditions stay in the ledger but are hidden from the list and the export.
 - You can narrow the detection scope in **Auto-registration settings**.
+- Projects seen in multiple tools appear once with all their sources. Select a source in the sidebar to filter the list.
 
 ### Adding a project manually
 
@@ -42,6 +43,10 @@ If a command fails partway, the registration and completed steps are kept. You c
 
 The detail screen lets you edit the purpose, goal, current state, next step, resources/deliverables, and status.
 
+Set a project priority to rank projects independently of their tasks. Click the Priority column header to show rank 1 first, then click again to reverse the order. Both directions are also available in the sort menu. Unranked projects always appear last.
+
+Under Remaining tasks, add a task and optionally set its importance (high, medium, low) and priority (1 goes first). Saving sorts tasks by priority, using higher importance to break ties. The project list shows the count and first task. Search matches all task titles.
+
 There are five statuses: Not started, In progress, Waiting, On hold, and Completed. Auto-registered projects start with no status. The list supports filtering and sorting.
 
 ## Where data is stored
@@ -50,7 +55,7 @@ The ledger is stored as `atlas-cue.sqlite3` in the app's data folder (under `%LO
 
 atlas-cue also writes `projects.json` for agent integration to the same folder, on startup and after a project is registered or updated. **Export JSON** lets you re-run the export manually and check the output location.
 
-From your history, auto-registration stores only the folder, the detection source, and the last activity time. Conversation contents from Codex and Claude Code are never stored in the ledger or the JSON.
+Auto-registration stores only the folder, detection source, and last activity time from session history. It keeps conversation text out of the ledger and JSON.
 
 ## Agent integration (MCP)
 
@@ -58,15 +63,20 @@ From your history, auto-registration stores only the folder, the detection sourc
 
 | Mode | Arguments | Reads from | Available tools |
 |---|---|---|---|
-| Read-only | `--mcp <absolute path to projects.json>` | The last exported `projects.json` | `get_project_context` |
-| Update and fill | `--mcp-enrich <absolute path to atlas-cue.sqlite3>` | The ledger (SQLite) | `get_project_context` / `update_project` / `get_project_evidence` / `fill_project_context` |
+| Read-only | `--mcp <absolute path to projects.json>` | The last exported `projects.json` | `get_project_briefing` / `get_project_context` |
+| Update, fill and exchange handoffs | `--mcp-enrich <absolute path to atlas-cue.sqlite3>` | The ledger (SQLite) | All tools below |
 
 | Tool | What it does |
 |---|---|
+| `get_project_briefing` | Lists goals, progress, next steps, the top remaining task and missing fields, most recent changes first. Use `{"sort":"priority"}` to rank projects by priority. SQLite mode also shows the latest handoff. |
 | `get_project_context` | Returns project information: all projects with no arguments, or one project when given a `projectId`. |
+| `get_project_handoffs` | Reads a project's reports, questions and replies, newest first. |
+| `append_project_handoff` | Records a summary, verification, blocker, next step, question or reply while preserving the project's fields. |
 | `update_project` | Updates only the fields you specify. `expectedUpdatedAt` detects conflicts with other updates. |
-| `get_project_evidence` | Returns evidence for filling empty fields: excerpts from the README, from `docs`, and from recent sessions. |
+| `get_project_evidence` | Returns excerpts from the README, `docs` and recent sessions. Set `includeWhenComplete` to `true` to review projects with no empty fields. |
 | `fill_project_context` | Fills only empty fields, together with the IDs of the supporting evidence. Filled fields are labeled "AI 補完" (AI-filled) on the detail screen. |
+
+Try asking your agent to check active and waiting projects with `get_project_briefing`, read recent handoffs and list questions that need an answer. Agents connected to the same SQLite ledger can exchange handoffs. The JSON export excludes them.
 
 Example client configuration. Replace the paths with your actual locations.
 

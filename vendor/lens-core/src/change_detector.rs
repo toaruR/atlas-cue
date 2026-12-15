@@ -62,6 +62,7 @@ type FileState = (u64, SystemTime);
 
 pub struct ChangeDetector {
     root: PathBuf,
+    cursor_db: bool,
     clock: Arc<dyn Clock>,
     files: HashMap<PathBuf, FileState>,
     window_start: Option<SystemTime>,
@@ -85,9 +86,18 @@ fn elapsed(now: SystemTime, earlier: SystemTime) -> Duration {
 impl ChangeDetector {
     /// Takes the baseline scan (not counted as a reconcile).
     pub fn new(root: impl Into<PathBuf>, clock: Arc<dyn Clock>) -> Self {
+        Self::from_root(root.into(), clock, false)
+    }
+
+    pub fn for_source(source: &crate::SourceConfig, clock: Arc<dyn Clock>) -> Self {
+        Self::from_root(source.root.clone(), clock, source.agent == crate::model::Agent::Cursor)
+    }
+
+    fn from_root(root: PathBuf, clock: Arc<dyn Clock>, cursor_db: bool) -> Self {
         let now = clock.now();
         let mut d = Self {
-            root: root.into(),
+            root,
+            cursor_db,
             clock,
             files: HashMap::new(),
             window_start: None,
@@ -152,6 +162,11 @@ impl ChangeDetector {
             self.reconcile_count += 1;
             rep.reconciled = true;
             let scanned = self.scan();
+            if self.cursor_db && self.files != scanned {
+                rep.reconcile_changed.push(self.root.join(crate::cursor::DB));
+                self.files = scanned;
+                return rep;
+            }
             for (p, st) in &scanned {
                 match self.files.get(p) {
                     None => rep.new_files.push(p.clone()),
@@ -164,6 +179,15 @@ impl ChangeDetector {
             self.files = scanned;
         } else if elapsed(now, self.last_hot_poll) >= Duration::from_secs(HOT_POLL_SECS) {
             self.last_hot_poll = now;
+            if self.cursor_db {
+                // Even a cold DB may get a brand new WAL between two polls.
+                let scanned = self.scan();
+                if self.files != scanned {
+                    rep.hot_changed.push(self.root.join(crate::cursor::DB));
+                    self.files = scanned;
+                }
+                return rep;
+            }
             let window = Duration::from_secs(HOT_WINDOW_SECS);
             let hot: Vec<PathBuf> = self
                 .files
@@ -196,6 +220,12 @@ impl ChangeDetector {
     }
 
     fn scan(&self) -> HashMap<PathBuf, FileState> {
+        if self.cursor_db {
+            return [crate::cursor::DB, "state.vscdb-wal"].into_iter()
+                .map(|name| self.root.join(name))
+                .filter_map(|path| stat(&path).map(|s| (path, s)))
+                .collect();
+        }
         WalkDir::new(&self.root)
             .into_iter()
             .filter_map(|e| e.ok())

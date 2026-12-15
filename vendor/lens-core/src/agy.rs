@@ -1,7 +1,6 @@
 //! Antigravity (AGY) adapter: read-only SQLite & lightweight protobuf wire decoder.
 
-use crate::knowledge::KnowledgeKind;
-use crate::knowledge_extract::{CandidateEvidence, KnowledgeCandidate};
+use crate::knowledge_extract::KnowledgeCandidate;
 use crate::model::SessionKind;
 use crate::session::{SessionState, TurnEnd};
 use chrono::{DateTime, Utc};
@@ -16,28 +15,7 @@ pub fn knowledge_candidate(
     text: &str,
     observed_at: &str,
 ) -> Option<KnowledgeCandidate> {
-    let lower = text.to_ascii_lowercase();
-    let verified = [
-        "test passed",
-        "tests passed",
-        "exit 0",
-        "verified",
-        "confirmed",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker));
-    (step > 0 && verified).then(|| KnowledgeCandidate {
-        claim: text.to_owned(),
-        kind: KnowledgeKind::Fact,
-        confidence: 0.9,
-        evidence: vec![CandidateEvidence {
-            session_uid: session_uid.to_owned(),
-            source: "agy".to_owned(),
-            locator: format!("step:{step}"),
-            excerpt: text.to_owned(),
-            observed_at: observed_at.to_owned(),
-        }],
-    })
+    crate::knowledge_extract::verified_step("agy", session_uid, step, text, observed_at)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -174,13 +152,8 @@ pub fn parse_cwd_from_uri(uri: &str) -> Option<String> {
 impl AgyFile {
     /// Reads an Antigravity conversation SQLite database strictly read-only.
     pub fn load(path: &Path) -> Result<SessionState, rusqlite::Error> {
-        let path_str = path.to_string_lossy().replace('\\', "/");
-        // Strictly read-only connection without immutable=1 (so WAL uncheckpointed steps are visible)
-        let uri = format!("file:{path_str}?mode=ro");
-        let conn = Connection::open_with_flags(
-            &uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-        )?;
+        // Native paths keep '#' and '%' literal. Read-only mode still sees uncheckpointed WAL steps.
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 1000;")?;
 
         // Fallback native ID from file stem

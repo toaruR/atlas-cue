@@ -67,7 +67,7 @@ fn content(response: Value) -> Value {
 }
 
 #[test]
-fn mcp_process_reads_the_current_snapshot_and_only_lists_a_read_tool() {
+fn mcp_process_reads_the_current_snapshot_and_only_lists_read_tools() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("状況 export.json");
     let mut process = McpProcess::start("--mcp", &path);
@@ -87,9 +87,11 @@ fn mcp_process_reads_the_current_snapshot_and_only_lists_a_read_tool() {
         .contains("--mcp-enrich"));
     let response = request(2, "tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
+    assert_eq!(tools.len(), 2);
     assert_eq!(tools[0]["name"], "get_project_context");
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[1]["name"], "get_project_briefing");
+    assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
 
     let tool = json!({"name": "get_project_context"});
     assert_eq!(
@@ -99,7 +101,7 @@ fn mcp_process_reads_the_current_snapshot_and_only_lists_a_read_tool() {
     let publish = |progress| {
         let document = json!({"schemaVersion": 1, "exportedAt": "2026-01-02T03:00:00Z", "projects": [
             {"id": "active", "name": "進行中", "progress": progress, "nextStep": "確認する",
-             "sources": ["codex"], "updatedAt": 1, "lastActivity": 2},
+             "sources": ["codex"], "priority": 3, "updatedAt": 1, "lastActivity": 2},
             {"id": "other", "name": "別案件", "sources": [], "updatedAt": 3, "lastActivity": null}
         ]});
         fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
@@ -110,6 +112,7 @@ fn mcp_process_reads_the_current_snapshot_and_only_lists_a_read_tool() {
     assert_eq!(all["exportedAt"], "2026-01-02T12:00:00.000+09:00");
     assert_eq!(all["projects"].as_array().unwrap().len(), 2);
     assert_eq!(all["projects"][0]["progress"], "確認待ち");
+    assert_eq!(all["projects"][0]["remainingTasks"], json!([]));
     assert_eq!(
         all["projects"][0]["updatedAt"],
         "1970-01-01T09:00:00.001+09:00"
@@ -119,6 +122,7 @@ fn mcp_process_reads_the_current_snapshot_and_only_lists_a_read_tool() {
         "1970-01-01T09:00:00.002+09:00"
     );
     assert_eq!(all["projects"][1]["lastActivity"], Value::Null);
+    assert_eq!(all["projects"][1]["priority"], Value::Null);
     let definitions = &all["statusDefinitions"];
     let values = definitions["values"].as_array().unwrap();
     assert_eq!(
@@ -162,8 +166,288 @@ fn mcp_process_reads_the_current_snapshot_and_only_lists_a_read_tool() {
     assert_eq!(unknown["result"]["isError"], true);
     let mutation = request(7, "tools/call", json!({"name": "update_project"}));
     assert_eq!(mutation["error"]["code"], -32602);
+    for name in ["get_project_handoffs", "append_project_handoff"] {
+        assert_eq!(
+            request(8, "tools/call", json!({"name":name}))["error"]["code"],
+            -32602
+        );
+    }
+    let overview = content(process.call(9, "get_project_briefing", json!({"limit":1})));
+    assert_eq!(overview["source"], "snapshot");
+    assert_eq!(overview["handoffsAvailable"], false);
+    assert_eq!(overview["total"], 2);
+    assert_eq!(overview["nextOffset"], 1);
+    assert_eq!(overview["projects"][0]["id"], "other");
+    let ranked = content(process.call(
+        15,
+        "get_project_briefing",
+        json!({"sort":"priority","limit":1}),
+    ));
+    assert_eq!(ranked["projects"][0]["id"], "active");
+    assert_eq!(ranked["projects"][0]["priority"], 3);
+    assert_eq!(ranked["nextOffset"], 1);
+    assert!(overview["projects"][0]["activityAfterUpdate"].is_null());
+    let page = content(process.call(
+        10,
+        "get_project_briefing",
+        json!({
+            "statuses":[null], "offset":1, "since":"1970-01-01T00:00:00.002Z"
+        }),
+    ));
+    assert!(page["nextOffset"].is_null());
+    assert_eq!(page["projects"][0]["id"], "active");
+    assert_eq!(page["projects"][0]["activityAfterUpdate"], true);
+    assert_eq!(
+        page["projects"][0]["missingFields"],
+        json!(["purpose", "goal"])
+    );
+    assert_eq!(
+        page["projects"][0]["changedAt"],
+        page["projects"][0]["lastActivity"]
+    );
+    let empty = content(process.call(11, "get_project_briefing", json!({"statuses":["waiting"]})));
+    assert_eq!(empty["total"], 0);
+    for args in [
+        json!({"limit":0}),
+        json!({"limit":51}),
+        json!({"since":"yesterday"}),
+        json!({"statuses":[]}),
+        json!({"projectId":"missing"}),
+    ] {
+        assert_eq!(
+            process.call(12, "get_project_briefing", args)["result"]["isError"],
+            true
+        );
+    }
 
     process.finish();
+}
+
+#[test]
+fn agents_exchange_handoffs_without_overwriting_the_ledger_or_exporting_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("atlas-cue.sqlite3");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let mut writer = McpProcess::start("--mcp-enrich", &db);
+    let response = writer.request(1, "tools/list", json!({}));
+    let tools = response["result"]["tools"].as_array().unwrap();
+    for (name, read) in [
+        ("get_project_briefing", true),
+        ("get_project_handoffs", true),
+        ("append_project_handoff", false),
+    ] {
+        assert!(tools
+            .iter()
+            .any(|t| t["name"] == name && t["annotations"]["readOnlyHint"] == read));
+    }
+    for id in ["a", "b", "new"] {
+        let folder = directory.path().join(id);
+        fs::create_dir_all(folder.join(".git/objects")).unwrap();
+        fs::write(folder.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        if id != "new" {
+            conn.execute("INSERT INTO projects (id, name, path, progress, status, updated_at) VALUES (?1, ?1, ?2, '人が入力', 2, 1)",
+                [id, folder.to_str().unwrap()]).unwrap();
+        }
+    }
+    conn.execute("UPDATE scan_settings SET last_scan=2", [])
+        .unwrap();
+    let mut reader = McpProcess::start("--mcp-enrich", &db);
+    let a = json!({"projectId":"a"});
+    let overview = content(reader.call(2, "get_project_briefing", json!({"statuses":["waiting"]})));
+    assert_eq!(overview["lastScanAt"], "1970-01-01T09:00:00.002+09:00");
+    assert_eq!(overview["total"], 2);
+    assert_eq!(overview["projects"][0]["id"], "a");
+    let revision = &overview["projects"][0]["updatedAt"];
+    let report = json!({
+        "projectId":"a","expectedUpdatedAt":revision,
+        "entry":{"author":"Codex","summary":"試験成功","verification":"API_KEY=abcdef","blocker":"レビュー待ち",
+                 "nextStep":"手順を公開","question":"公開してよい？"}
+    });
+    let saved = content(writer.call(3, "append_project_handoff", report.clone()));
+    assert_eq!(saved["updatedAt"], *revision);
+    let first = &saved["handoff"];
+    assert!(first["createdAt"].as_str().unwrap().ends_with("+09:00"));
+    assert!(!first["verification"].as_str().unwrap().contains("abcdef"));
+    let fresh = content(reader.call(
+        4,
+        "get_project_briefing",
+        json!({"since":first["createdAt"]}),
+    ));
+    assert_eq!(fresh["total"], 1);
+    assert_eq!(
+        fresh["projects"][0]["latestHandoff"]["question"],
+        "公開してよい？"
+    );
+    assert_eq!(fresh["projects"][0]["progress"], "人が入力");
+    assert_eq!(fresh["projects"][0]["updatedAt"], *revision);
+    let reply = json!({"projectId":"a","expectedUpdatedAt":revision,
+        "entry":{"author":"Claude Code","summary":"承認を確認中","replyTo":first["id"]}});
+    let mut other = reply.clone();
+    other["projectId"] = json!("b");
+    let mut stale = report.clone();
+    stale["expectedUpdatedAt"] = json!("1970-01-01T00:00:00Z");
+    let mut blank = report.clone();
+    blank["entry"]["summary"] = json!("  ");
+    let mut long = report.clone();
+    long["entry"]["question"] = json!("あ".repeat(601));
+    for invalid in [other, stale, blank, long] {
+        assert_eq!(
+            reader.call(5, "append_project_handoff", invalid)["result"]["isError"],
+            true
+        );
+    }
+    let answered = content(reader.call(6, "append_project_handoff", reply));
+    assert_eq!(answered["handoff"]["replyTo"], first["id"]);
+    reader.finish();
+    writer.finish();
+
+    let mut reader = McpProcess::start("--mcp-enrich", &db);
+    let history = content(reader.call(
+        7,
+        "get_project_handoffs",
+        json!({"projectId":"a","limit":1}),
+    ));
+    assert_eq!(history["handoffs"], json!([answered["handoff"]]));
+    assert_eq!(history["nextBeforeId"], answered["handoff"]["id"]);
+    let older = content(reader.call(
+        8,
+        "get_project_handoffs",
+        json!({"projectId":"a","beforeId":history["nextBeforeId"]}),
+    ));
+    assert_eq!(older["handoffs"], json!([first]));
+    assert!(older["nextBeforeId"].is_null());
+    let exported = fs::read_to_string(directory.path().join("projects.json")).unwrap();
+    assert!(!exported.contains("試験成功"));
+    assert!(!exported.contains("承認を確認中"));
+    assert!(exported.contains("人が入力"));
+    let empty = content(reader.call(9, "get_project_handoffs", json!({"projectId":"b"})));
+    assert_eq!(empty["handoffs"], json!([]));
+    let moved = content(reader.call(
+        10,
+        "update_project",
+        json!({"projectId":"a","expectedUpdatedAt":revision,
+        "updates":{"path":directory.path().join("new")}}),
+    ));
+    let empty = content(reader.call(11, "get_project_handoffs", a));
+    assert_eq!(empty["updatedAt"], moved["updatedAt"]);
+    assert_eq!(empty["handoffs"], json!([]));
+    reader.finish();
+}
+
+#[test]
+fn remaining_tasks_are_validated_and_shared_by_both_mcp_modes() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("atlas-cue.sqlite3");
+    let project = directory.path().join("project");
+    fs::create_dir_all(project.join(".git/objects")).unwrap();
+    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let mut writer = McpProcess::start("--mcp-enrich", &db);
+    let tools = writer.request(1, "tools/list", json!({}));
+    let update = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "update_project")
+        .unwrap();
+    assert_eq!(
+        update["inputSchema"]["properties"]["updates"]["properties"]["remainingTasks"]["type"],
+        "array"
+    );
+    conn.execute(
+        "INSERT INTO projects (id, name, path, next_step, updated_at) VALUES ('p', 'test', ?1, '次の一手', 1)",
+        [project.to_str().unwrap()],
+    ).unwrap();
+    let args = json!({"projectId":"p"});
+    let context = content(writer.call(2, "get_project_context", args.clone()));
+    let revision = &context["projects"][0]["updatedAt"];
+    for priority in [json!(0), json!(1.2), json!(65536), json!("1")] {
+        let invalid = writer.call(
+            3,
+            "update_project",
+            json!({
+                "projectId":"p","expectedUpdatedAt":revision,"updates":{"priority":priority}
+            }),
+        );
+        assert_eq!(invalid["result"]["isError"], true);
+    }
+    for task in [
+        json!({"title":"　 "}),
+        json!({"title":"a","importance":"urgent"}),
+        json!({"title":"a","priority":0}),
+        json!({"title":"a","priority":1.5}),
+        json!({"title":"a","priority":65536}),
+        json!({"title":"a","rank":1}),
+    ] {
+        let response = writer.call(
+            3,
+            "update_project",
+            json!({
+                "projectId":"p", "expectedUpdatedAt":revision,
+                "updates":{"nextStep":"変更不可","remainingTasks":[task]}
+            }),
+        );
+        assert_eq!(response["result"]["isError"], true);
+    }
+    let saved = content(writer.call(
+        4,
+        "update_project",
+        json!({
+            "projectId":"p","expectedUpdatedAt":revision,
+            "updates":{"priority":5,"remainingTasks":[
+                {"title":"未設定"}, {"title":"後で","priority":2,"importance":"high"},
+                {"title":" 先に ","priority":1,"importance":"low"}
+            ]}
+        }),
+    ));
+    let edited = content(writer.call(
+        5,
+        "update_project",
+        json!({
+            "projectId":"p","expectedUpdatedAt":saved["updatedAt"],"updates":{"progress":"進行中"}
+        }),
+    ));
+    let mut reader = McpProcess::start("--mcp", &directory.path().join("projects.json"));
+    for client in [&mut writer, &mut reader] {
+        let context = content(client.call(6, "get_project_context", args.clone()));
+        let project = &context["projects"][0];
+        assert_eq!(project["nextStep"], "次の一手");
+        assert_eq!(project["priority"], 5);
+        assert_eq!(
+            project["remainingTasks"],
+            json!([
+                {"title":"先に","priority":1,"importance":"low"},
+                {"title":"後で","priority":2,"importance":"high"},
+                {"title":"未設定","priority":null,"importance":null}
+            ])
+        );
+        let briefing = content(client.call(7, "get_project_briefing", args.clone()));
+        assert_eq!(briefing["projects"][0]["remainingTaskCount"], 3);
+        assert_eq!(briefing["projects"][0]["priority"], 5);
+        assert_eq!(
+            briefing["projects"][0]["topRemainingTask"],
+            project["remainingTasks"][0]
+        );
+    }
+    let cleared = content(writer.call(
+        10, "update_project",
+        json!({"projectId":"p","expectedUpdatedAt":edited["updatedAt"],"updates":{"priority":null}}),
+    ));
+    let overview = content(reader.call(11, "get_project_briefing", args.clone()));
+    assert_eq!(overview["projects"][0]["priority"], Value::Null);
+    assert_eq!(overview["projects"][0]["topRemainingTask"]["priority"], 1);
+    content(writer.call(
+        8,
+        "update_project",
+        json!({
+            "projectId":"p","expectedUpdatedAt":cleared["updatedAt"],"updates":{"remainingTasks":[]}
+        }),
+    ));
+    let briefing = content(reader.call(9, "get_project_briefing", args));
+    assert_eq!(briefing["projects"][0]["remainingTaskCount"], 0);
+    assert_eq!(briefing["projects"][0]["topRemainingTask"], Value::Null);
+    reader.finish();
+    writer.finish();
 }
 
 #[test]

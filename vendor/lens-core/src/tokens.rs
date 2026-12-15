@@ -271,6 +271,9 @@ fn count(v: &Value, key: &str) -> u64 {
 }
 
 fn child_logs(path: &Path, agent: Agent, native_id: &str) -> io::Result<Vec<ChildLog>> {
+    if agent == Agent::Cursor {
+        return Ok(Vec::new());
+    }
     let mut children = BTreeMap::new();
     if agent == Agent::ClaudeCode {
         let dir = path.with_extension("").join("subagents");
@@ -435,6 +438,7 @@ pub fn find_session_log(root: &Path, agent: Agent, native_id: &str) -> io::Resul
             }
             Agent::ClaudeCode => name == format!("{native_id}.jsonl"),
             Agent::Antigravity => name == format!("{native_id}.db"),
+            Agent::Cursor => entry.path() == root.join(crate::cursor::DB),
         };
         let legacy_sidechain =
             agent == Agent::ClaudeCode && !child.is_empty() && name == format!("{parent}.jsonl");
@@ -466,6 +470,10 @@ fn usage_object(v: &Value) -> bool {
 }
 
 pub fn calculate(path: &Path, agent: Agent, native_id: &str) -> io::Result<Option<TokenUsage>> {
+    // Cursor's local tokenCount can contain zero placeholders for every bubble.
+    if agent == Agent::Cursor {
+        return Ok(None);
+    }
     if agent == Agent::Antigravity {
         return agy(path);
     }
@@ -538,7 +546,7 @@ pub fn calculate(path: &Path, agent: Agent, native_id: &str) -> io::Result<Optio
                     },
                 );
             }
-            Agent::Antigravity => unreachable!(),
+            Agent::Antigravity | Agent::Cursor => unreachable!(),
         }
     }
     if agent == Agent::ClaudeCode && !messages.is_empty() {
