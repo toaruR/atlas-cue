@@ -3,6 +3,7 @@
 mod discovery;
 mod evidence;
 mod mcp;
+mod notify;
 mod setup;
 mod snapshot;
 mod store;

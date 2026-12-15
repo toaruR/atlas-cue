@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-cue"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "lens-core",
@@ -95,6 +95,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "uuid",
+ "windows",
 ]
 
 [[package]]

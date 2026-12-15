@@ -71,7 +71,7 @@ WSL のフォルダーは Windows から開けるパス（例 `\\wsl.localhost\U
 
 | モード | 引数 | 読む対象 | 使えるツール |
 |---|---|---|---|
-| 読み取り専用 | `--mcp <projects.json の絶対パス>` | 最後に書き出した `projects.json` | `get_project_briefing` / `get_project_context` |
+| 読み取り専用 | `--mcp <projects.json の絶対パス>` | 最後に書き出した `projects.json` | `get_project_briefing` / `get_project_context` / `notify_desktop` |
 | 更新・補完・引き継ぎ | `--mcp-enrich <atlas-cue.sqlite3 の絶対パス>` | 台帳（SQLite） | 下記の全ツール |
 
 | ツール | できること |
@@ -83,8 +83,11 @@ WSL のフォルダーは Windows から開けるパス（例 `\\wsl.localhost\U
 | `update_project` | 指定した項目だけを更新します。`expectedUpdatedAt` で、ほかの更新との競合を検出します。 |
 | `get_project_evidence` | README、`docs`、直近のセッションの抜粋を返します。`includeWhenComplete: true` で空欄がない案件も確認できます。 |
 | `fill_project_context` | 空欄の項目だけを、根拠の ID とともに埋めます。埋めた項目は、詳細画面に「AI 補完」と表示されます。 |
+| `notify_desktop` | Windows のデスクトップ通知を出します。長い作業の完了や判断待ちを知らせるのに使います。両モードで使えます。 |
 
 たとえば、エージェントに「`get_project_briefing` で進行中と対応待ちの案件を調べ、直近の引き継ぎを読んで、確認が必要な点を教えて」と頼めます。引き継ぎは同じ台帳を使うエージェントが読み書きでき、`projects.json` には含まれません。
+
+「作業が終わったら `notify_desktop` で知らせて」と頼むと、エージェントの作業完了や判断待ちをデスクトップ通知で受け取れます。インストールせずに使う場合は、初回の通知時に通知元として atlas-cue を Windows（`HKCU`）に登録します。通知が出ないときは、Windows の通知設定と集中モードを確認してください。
 
 クライアントの設定例です。パスは実際の保存先に置き換えてください。
 

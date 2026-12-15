@@ -71,7 +71,7 @@ Auto-registration stores only the folder, detection source, and last activity ti
 
 | Mode | Arguments | Reads from | Available tools |
 |---|---|---|---|
-| Read-only | `--mcp <absolute path to projects.json>` | The last exported `projects.json` | `get_project_briefing` / `get_project_context` |
+| Read-only | `--mcp <absolute path to projects.json>` | The last exported `projects.json` | `get_project_briefing` / `get_project_context` / `notify_desktop` |
 | Update, fill and exchange handoffs | `--mcp-enrich <absolute path to atlas-cue.sqlite3>` | The ledger (SQLite) | All tools below |
 
 | Tool | What it does |
@@ -83,8 +83,11 @@ Auto-registration stores only the folder, detection source, and last activity ti
 | `update_project` | Updates only the fields you specify. `expectedUpdatedAt` detects conflicts with other updates. |
 | `get_project_evidence` | Returns excerpts from the README, `docs` and recent sessions. Set `includeWhenComplete` to `true` to review projects with no empty fields. |
 | `fill_project_context` | Fills only empty fields, together with the IDs of the supporting evidence. Filled fields are labeled "AI 補完" (AI-filled) on the detail screen. |
+| `notify_desktop` | Shows a Windows desktop notification, for example when a long task finishes or a decision is needed. Available in both modes. |
 
 Try asking your agent to check active and waiting projects with `get_project_briefing`, read recent handoffs and list questions that need an answer. Agents connected to the same SQLite ledger can exchange handoffs. The JSON export excludes them.
+
+Ask your agent to "notify me with `notify_desktop` when you finish" to get a desktop notification when a task completes or needs a decision. Without the installer, the first notification registers atlas-cue as a notification sender under `HKCU`. If nothing appears, check Windows notification settings and Focus.
 
 Example client configuration. Replace the paths with your actual locations.
 

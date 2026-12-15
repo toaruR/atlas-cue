@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 mod progress;
 
 use crate::{
-    discovery, evidence, snapshot,
+    discovery, evidence, notify, snapshot,
     store::{ContextField, ProjectStatus, Store, Suggestion},
 };
 
@@ -18,6 +18,7 @@ const CONTEXT_TOOL: &str = "get_project_context";
 const EVIDENCE_TOOL: &str = "get_project_evidence";
 const FILL_TOOL: &str = "fill_project_context";
 const UPDATE_TOOL: &str = "update_project";
+const NOTIFY_TOOL: &str = "notify_desktop";
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 pub fn serve(
@@ -144,6 +145,15 @@ fn respond(path: &Path, enrichment: Option<&mut Enrichment<'_>>, request: &Value
                     }
                     update_project(enrichment.store, args)
                 }
+                (Some(NOTIFY_TOOL), _) if cfg!(windows) => {
+                    let Ok(args) = serde_json::from_value::<NotifyArguments>(args) else {
+                        return invalid_args();
+                    };
+                    if notify::validate(&args.title, &args.message).is_err() {
+                        return invalid_args();
+                    }
+                    notify::show(&args.title, &args.message).map(|()| "Notification shown".into())
+                }
                 _ => return Some(error(id, -32602, "Unknown tool")),
             };
             match result {
@@ -167,6 +177,20 @@ fn tools(can_enrich: bool) -> Vec<Value> {
         "annotations": {"readOnlyHint": true, "openWorldHint": false}
     })];
     tools.extend(progress::tools(can_enrich));
+    if cfg!(windows) {
+        tools.push(json!({
+            "name": NOTIFY_TOOL,
+            "description": "Show a Windows desktop notification to the user, for example when a long task finishes or a decision is needed. Use only for information the user would want to see right away. Text is shown as plain text.",
+            "inputSchema": {
+                "type": "object", "required": ["title", "message"], "additionalProperties": false,
+                "properties": {
+                    "title": {"type": "string", "minLength": 1, "maxLength": notify::TITLE_LIMIT},
+                    "message": {"type": "string", "minLength": 1, "maxLength": notify::MESSAGE_LIMIT}
+                }
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+        }));
+    }
     if can_enrich {
         let field = json!({
             "type": "object", "required": ["value", "sources"], "additionalProperties": false,
@@ -253,6 +277,13 @@ fn tools(can_enrich: bool) -> Vec<Value> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Arguments {
     project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotifyArguments {
+    title: String,
+    message: String,
 }
 
 #[derive(Deserialize)]

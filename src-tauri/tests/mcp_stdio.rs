@@ -87,11 +87,29 @@ fn mcp_process_reads_the_current_snapshot_and_only_lists_read_tools() {
         .contains("--mcp-enrich"));
     let response = request(2, "tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), if cfg!(windows) { 3 } else { 2 });
     assert_eq!(tools[0]["name"], "get_project_context");
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[1]["name"], "get_project_briefing");
     assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
+    if cfg!(windows) {
+        // Notifications change no data, so the read-only mode offers them too.
+        assert_eq!(tools[2]["name"], "notify_desktop");
+        assert_eq!(tools[2]["annotations"]["destructiveHint"], false);
+        for (id, arguments) in [
+            (90, json!({"title": "完了"})),
+            (91, json!({"title": " ", "message": "ビルド完了"})),
+            (92, json!({"title": "完了", "message": "x".repeat(1001)})),
+            (93, json!({"title": "完了", "message": "ok", "sound": true})),
+        ] {
+            let response = request(
+                id,
+                "tools/call",
+                json!({"name": "notify_desktop", "arguments": arguments}),
+            );
+            assert_eq!(response["error"]["code"], -32602, "{response}");
+        }
+    }
 
     let tool = json!({"name": "get_project_context"});
     assert_eq!(
