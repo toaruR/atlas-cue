@@ -85,6 +85,13 @@ fn mcp_process_reads_the_current_snapshot_and_only_lists_read_tools() {
         .as_str()
         .unwrap()
         .contains("--mcp-enrich"));
+    assert_eq!(
+        response["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("notify_desktop"),
+        cfg!(windows)
+    );
     let response = request(2, "tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), if cfg!(windows) { 3 } else { 2 });

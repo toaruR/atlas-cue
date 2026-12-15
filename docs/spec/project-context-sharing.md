@@ -60,7 +60,8 @@ MCP プロセスの読み取り対象は起動時の引数で指定したファ�
 Windows では両モードに `notify_desktop` を出す。`title`(1〜100文字)と `message`(1〜1000文字)を受け取り、トースト通知として平文で表示する。空白だけの文字列、上限超過、未知の引数は `Invalid tool arguments` で拒否する。台帳とファイルは変更しない。
 
 - 通知元のアプリ ID は `tauri.conf.json` の `identifier`(`dev.toarur.atlas-cue`)。インストーラーのショートカットがない開発版や持ち出し版でも表示できるよう、初回の通知時に `HKCU\Software\Classes\AppUserModelId\dev.toarur.atlas-cue` の `DisplayName` を登録する。既に値があれば書き換えない。
-- Windows 以外ではツール一覧に含めない。
+- Windows では `initialize` の `instructions` にも、長い作業の完了・失敗・判断待ちと、利用者が通知を頼んだときに短く知らせ、途中経過では通知しないよう案内を加える。
+- Windows 以外ではツール一覧にも `instructions` にも含めない。
 - 通知の可否は Windows の通知設定と集中モードに従う。`Notification shown` は Windows に渡せたことを示し、表示されたことまでは保証しない。
 
 ## 進捗の確認
