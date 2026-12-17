@@ -6,6 +6,7 @@ const paths = {
   search: <><circle cx="10.7" cy="10.7" r="5.7"/><path d="m15 15 4.5 4.5"/></>,
   refresh: <><path d="M20 11.5a8 8 0 1 0-2.3 6"/><path d="M20.5 5.8v6H15"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,
+  grip: <path d="M9 5h.1M15 5h.1M9 12h.1M15 12h.1M9 19h.1M15 19h.1" strokeWidth="3.5"/>,
   right: <path d="m9 6 6 6-6 6"/>,
   down: <path d="m6 9 6 6 6-6"/>,
   close: <path d="m6 6 12 12M18 6 6 18"/>,

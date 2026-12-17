@@ -97,15 +97,16 @@ function initials(name: string) {
     : Array.from(words[0] ?? name).slice(0, 2).join('').toUpperCase();
 }
 
-function Modal({ title, children, close, busy = false }: {
-  title: string; children: ReactNode; close: () => void; busy?: boolean;
+function Modal({ title, children, close, busy = false, closeOnBackdrop = false }: {
+  title: string; children: ReactNode; close: () => void; busy?: boolean; closeOnBackdrop?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog ref={ref} className="modal" aria-labelledby="dialog-title" onCancel={event => {
-    event.preventDefault();
-    if (!busy) close();
-  }}>
+  return <dialog ref={ref} className="modal" aria-labelledby="dialog-title"
+    closedby={closeOnBackdrop ? (busy ? 'none' : 'any') : undefined} onCancel={event => {
+      event.preventDefault();
+      if (!busy) close();
+    }}>
     <div className="modal-heading">
       <h2 id="dialog-title">{title}</h2>
       <button type="button" className="icon-button" onClick={close} disabled={busy} aria-label="閉じる">
@@ -196,7 +197,7 @@ function ProjectEditor({ project, commands, close, onSaved, onDeleted }: {
         setBusy(false);
       }
     };
-    return <Modal key="delete" title="台帳から削除しますか？" close={cancel} busy={busy}>
+    return <Modal key="delete" title="台帳から削除しますか？" close={cancel} busy={busy} closeOnBackdrop>
       <div className="modal-body delete-project">
         <div className="delete-target"><strong>{project.name}</strong><span>{project.path}</span></div>
         <p><strong>元のフォルダー、ソースコード、Git 履歴は残ります。</strong></p>
@@ -213,7 +214,8 @@ function ProjectEditor({ project, commands, close, onSaved, onDeleted }: {
     </Modal>;
   }
 
-  return <Modal title={report ? '登録と連動処理の結果' : project ? 'プロジェクトの詳細' : 'プロジェクトを追加'} close={close} busy={busy}>
+  return <Modal title={report ? '登録と連動処理の結果' : project ? 'プロジェクトの詳細' : 'プロジェクトを追加'}
+    close={close} busy={busy} closeOnBackdrop={Boolean(project)}>
     <form onSubmit={event => void save(event)}>
       {report ? <div className="modal-body">
         <p className="modal-note"><strong>{draft.name}</strong> を台帳に登録しました。</p>
