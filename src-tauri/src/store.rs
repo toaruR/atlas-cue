@@ -18,6 +18,7 @@ use crate::setup::SetupCommand;
 use crate::snapshot;
 
 pub mod handoffs;
+pub mod reviews;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
@@ -36,7 +37,7 @@ pub struct ProjectDraft {
     pub links: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemainingTask {
     pub title: String,
@@ -100,6 +101,8 @@ impl ProjectStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: String,
+    #[serde(default)]
+    pub task_review: reviews::TaskReview,
     #[serde(flatten)]
     pub details: ProjectDraft,
     pub sources: Vec<String>,
@@ -221,6 +224,10 @@ impl Store {
                reply_to INTEGER REFERENCES project_handoffs(id)
              );
              CREATE INDEX IF NOT EXISTS handoffs_by_project ON project_handoffs(project_id, path, id);
+             CREATE TABLE IF NOT EXISTS project_task_reviews (
+               project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+               state TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS scan_exclusions (
                path_key TEXT PRIMARY KEY NOT NULL
              );
@@ -300,6 +307,16 @@ impl Store {
         self.connection
             .lock()
             .map_err(|_| "台帳を開けませんでした。".to_owned())
+    }
+
+    pub fn snapshot_updated(&self) -> bool {
+        !self.export_failed.load(Ordering::Relaxed)
+    }
+
+    pub fn data_version(&self) -> Result<i64> {
+        self.connection()?
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .map_err(db_error)
     }
 
     pub fn dashboard(&self) -> Result<Dashboard> {
@@ -553,36 +570,41 @@ impl Store {
     pub fn save_at_revision(
         &self,
         id: Option<&str>,
+        draft: ProjectDraft,
+        expected_updated_at: Option<i64>,
+    ) -> Result<SaveReport> {
+        self.save_with_task_ids(id, draft, expected_updated_at, None)
+    }
+
+    pub fn save_with_task_ids(
+        &self,
+        id: Option<&str>,
         mut draft: ProjectDraft,
         expected_updated_at: Option<i64>,
+        task_ids: Option<Vec<Option<String>>>,
     ) -> Result<SaveReport> {
         draft.validate()?;
         let name = draft.name.trim();
         for task in &mut draft.remaining_tasks {
             task.title = task.title.trim().to_owned();
         }
-        // Unranked tasks come last. Preserve input order when both fields tie.
-        draft.remaining_tasks.sort_by_key(|task| {
-            (
-                task.priority.is_none(),
-                task.priority,
-                task.importance.is_none(),
-                task.importance,
-            )
-        });
-        let tasks = serde_json::to_string(&draft.remaining_tasks)
-            .map_err(|_| "残タスクを保存できませんでした。")?;
         let path = draft.path.trim();
         let mut conn = self.connection()?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let existing: Option<(Option<String>, i64)> = match id {
+        let existing: Option<(String, i64)> = match id {
             Some(id) => Some(
                 tx.query_row(
-                    "SELECT path_key, updated_at FROM projects WHERE id = ?1",
+                    "SELECT path_key, updated_at, path FROM projects WHERE id = ?1",
                     [id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| {
+                        let key = match row.get::<_, Option<String>>(0)? {
+                            Some(key) => key,
+                            None => discovery::folder_key(Path::new(&row.get::<_, String>(2)?)),
+                        };
+                        Ok((key, row.get(1)?))
+                    },
                 )
                 .optional()
                 .map_err(db_error)?
@@ -634,6 +656,17 @@ impl Store {
             }
         }
         let now = Utc::now().timestamp_millis();
+        let (mut review, saved_tasks) = reviews::TaskReview::load(&tx, id)?;
+        let unchanged = saved_tasks == draft.remaining_tasks;
+        let path_changed = existing.as_ref().is_some_and(|(old, _)| old != &key);
+        review.reconcile(
+            &mut draft.remaining_tasks,
+            task_ids,
+            path_changed,
+            unchanged,
+        )?;
+        let tasks = serde_json::to_string(&draft.remaining_tasks)
+            .map_err(|_| "残タスクを保存できませんでした。")?;
         let status = draft.status.map(|status| status as i64);
         let (project_id, updated_at) = match id {
             Some(id) => {
@@ -666,7 +699,7 @@ impl Store {
                         |row| row.get(0),
                     )
                     .map_err(db_error)?;
-                if existing.and_then(|(key, _)| key).as_deref() != Some(&key) {
+                if path_changed {
                     tx.execute("DELETE FROM observations WHERE project_id = ?1", [id])
                         .map_err(db_error)?;
                 }
@@ -684,6 +717,7 @@ impl Store {
                 (id, now)
             }
         };
+        review.save(&tx, &project_id)?;
         tx.execute("DELETE FROM scan_exclusions WHERE path_key = ?1", [&key])
             .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
@@ -787,8 +821,10 @@ fn read_projects(conn: &Connection) -> Result<Vec<Project>> {
     let mut query = conn
         .prepare(
             "SELECT p.id, p.name, p.path, p.purpose, p.goal, p.progress, p.next_step, p.links,
-                    p.updated_at, GROUP_CONCAT(o.agent), MAX(o.last_activity), p.context_sources, p.status, p.remaining_tasks, p.priority
+                    p.updated_at, GROUP_CONCAT(o.agent), MAX(o.last_activity), p.context_sources, p.status, p.remaining_tasks, p.priority,
+                    COALESCE(r.state, '{}')
              FROM projects p LEFT JOIN observations o ON p.id = o.project_id
+             LEFT JOIN project_task_reviews r ON r.project_id = p.id
              GROUP BY p.id ORDER BY p.updated_at DESC, p.name, p.id",
         )
         .map_err(db_error)?;
@@ -800,8 +836,9 @@ fn read_projects(conn: &Connection) -> Result<Vec<Project>> {
                 .flat_map(|value| value.split(',').map(str::to_owned))
                 .collect();
             sources.sort();
-            Ok(Project {
+            let mut project = Project {
                 id: row.get(0)?,
+                task_review: read_json(row, 15)?,
                 details: ProjectDraft {
                     name: row.get(1)?,
                     path: row.get(2)?,
@@ -821,7 +858,13 @@ fn read_projects(conn: &Connection) -> Result<Vec<Project>> {
                 sources,
                 last_activity: row.get(10)?,
                 context_sources: read_json(row, 11)?,
-            })
+            };
+            project.task_review.align(
+                &project.id,
+                project.updated_at,
+                &project.details.remaining_tasks,
+            );
+            Ok(project)
         })
         .map_err(db_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)

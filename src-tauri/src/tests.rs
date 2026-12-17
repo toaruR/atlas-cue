@@ -17,6 +17,201 @@ fn repository(path: &Path) {
 }
 
 #[test]
+fn review_requires_evidence_and_atomic_human_decisions() {
+    use crate::store::reviews::{Change, Decision::*, Evidence};
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("review.sqlite");
+    let path = temp.path().join("repo");
+    repository(&path);
+    let store = Store::open(&db).unwrap();
+    let id = store
+        .save(
+            None,
+            ProjectDraft {
+                name: "review".into(),
+                path: path.to_string_lossy().into_owned(),
+                priority: std::num::NonZeroU16::new(12),
+                remaining_tasks: serde_json::from_value(json!([
+                    {"title":"first","priority":2,"importance":"low"},
+                    {"title":"middle","priority":9},
+                    {"title":"last","importance":"high"}
+                ]))
+                .unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let original = store.project(&id).unwrap();
+    let ids: Vec<_> = original
+        .task_review
+        .active
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    let first = ids[0].clone();
+    let last = ids[2].clone();
+    let propose = |task_id: &str, note: &str, links| Change::Propose {
+        task_id: task_id.to_owned(),
+        evidence: Evidence {
+            note: note.to_owned(),
+            links,
+        },
+    };
+    let decide = |action, task_ids| Change::Decide { action, task_ids };
+    let change = |expected, change| store.change_tasks(&id, expected, change);
+    for (note, links) in [
+        (" 　", vec![]),
+        ("ok", vec!["javascript:alert(1)".to_owned()]),
+        ("ok", vec!["file:///C:/test".to_owned()]),
+        ("ok", vec!["codex://other/test".to_owned()]),
+    ] {
+        assert!(change(original.updated_at, propose(&first, note, links)).is_err());
+    }
+    let one = change(
+        original.updated_at,
+        propose(
+            &first,
+            " verified ",
+            vec!["https://example.com/test".into()],
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        one.details.remaining_tasks,
+        original.details.remaining_tasks
+    );
+    assert!(change(one.updated_at, propose(&first, "overwrite", vec![])).is_err());
+    assert!(change(original.updated_at, decide(Approve, vec![first.clone()])).is_err());
+    let both = change(one.updated_at, propose(&last, "verified", vec![])).unwrap();
+    for invalid in [
+        vec![],
+        vec![last.clone(), last.clone()],
+        ids.clone(),
+        vec![last.clone(), "unknown".into()],
+    ] {
+        assert!(change(both.updated_at, decide(Approve, invalid)).is_err());
+    }
+    let selected = vec![first.clone(), last.clone()];
+    let done = change(both.updated_at, decide(Approve, selected.clone())).unwrap();
+    assert_eq!(done.details.priority, original.details.priority);
+    assert_eq!(
+        done.details.remaining_tasks,
+        &original.details.remaining_tasks[1..2]
+    );
+    assert_eq!(done.task_review.history.len(), 2);
+    assert_eq!(done.task_review.history[1].evidence.note, "verified");
+    assert_eq!(
+        done.task_review.history[1].task,
+        original.details.remaining_tasks[0]
+    );
+    assert!(change(done.updated_at, decide(Approve, selected.clone())).is_err());
+    let undone = change(done.updated_at, decide(Undo, selected.clone())).unwrap();
+    assert!(undone.task_review.history.is_empty());
+    assert_eq!(
+        undone.details.remaining_tasks,
+        original.details.remaining_tasks
+    );
+    assert!(undone.task_review.active[0].candidate.is_some());
+    let rejected = change(undone.updated_at, decide(Reject, vec![last.clone()])).unwrap();
+    assert!(rejected.task_review.active[2].candidate.is_none());
+    let done = change(rejected.updated_at, decide(Approve, vec![first.clone()])).unwrap();
+    let reader = Store::open_existing(&db).unwrap();
+    let saved = reader.project(&id).unwrap();
+    assert_eq!(saved.task_review.history.len(), 1);
+    assert_eq!(
+        saved.task_review.history[0].evidence.links,
+        ["https://example.com/test"]
+    );
+    let reopened = reader
+        .change_tasks(&id, done.updated_at, decide(Reopen, vec![first.clone()]))
+        .unwrap();
+    assert!(reopened.task_review.history[0].reopened_at.is_some());
+    assert_eq!(reopened.task_review.active[2].id, first);
+    assert!(reopened.task_review.active[2].candidate.is_none());
+    assert_eq!(
+        reopened.details.remaining_tasks[2].importance,
+        original.details.remaining_tasks[0].importance
+    );
+    assert!(reopened.details.remaining_tasks[2].priority.is_none());
+    assert!(change(reopened.updated_at, decide(Reopen, vec![first])).is_err());
+    let snapshot = snapshot::read(&db.with_file_name(snapshot::FILE_NAME)).unwrap();
+    assert_eq!(
+        snapshot.projects[0].details.remaining_tasks,
+        reopened.details.remaining_tasks
+    );
+    assert!(snapshot.projects[0].task_review.history[0]
+        .reopened_at
+        .is_some());
+    store.delete_project(&id, reopened.updated_at).unwrap();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        sql.query_row("SELECT COUNT(*) FROM project_task_reviews", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn review_ids_follow_duplicate_tasks_in_editor_but_never_guess_on_legacy_replacement() {
+    use crate::store::reviews::{Change, Evidence};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("repo");
+    repository(&path);
+    let store = Store::open(&temp.path().join("review.db")).unwrap();
+    let id = store
+        .save(
+            None,
+            ProjectDraft {
+                name: "review".into(),
+                path: path.to_string_lossy().into_owned(),
+                remaining_tasks: serde_json::from_value(json!([
+                    {"title":"same","importance":"high","priority":1},
+                    {"title":"same","importance":"low","priority":2}
+                ]))
+                .unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let p = store.project(&id).unwrap();
+    let first = p.task_review.active[0].id.clone();
+    let second = p.task_review.active[1].id.clone();
+    let mut p = store
+        .change_tasks(
+            &id,
+            p.updated_at,
+            Change::Propose {
+                task_id: first.clone(),
+                evidence: Evidence {
+                    note: "verified".into(),
+                    links: vec![],
+                },
+            },
+        )
+        .unwrap();
+    p.details.remaining_tasks[0].priority = std::num::NonZeroU16::new(3);
+    store
+        .save_with_task_ids(
+            Some(&id),
+            p.details,
+            Some(p.updated_at),
+            Some(vec![Some(first.clone()), Some(second)]),
+        )
+        .unwrap();
+    let mut p = store.project(&id).unwrap();
+    assert_eq!(p.task_review.active[1].id, first);
+    assert!(p.task_review.active[1].candidate.is_some());
+    p.details.remaining_tasks.remove(0);
+    store
+        .save_at_revision(Some(&id), p.details, Some(p.updated_at))
+        .unwrap();
+    let p = store.project(&id).unwrap();
+    assert_ne!(p.task_review.active[0].id, first);
+    assert!(p.task_review.active[0].candidate.is_none());
+}
+
+#[test]
 fn delete_only_removes_ledger_data_and_blocks_reimport_until_manual_registration() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("ledger.sqlite");

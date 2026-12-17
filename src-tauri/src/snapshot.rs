@@ -8,7 +8,7 @@ use crate::store::{ContextField, Project, ProjectDraft, ProjectStatus};
 pub const FILE_NAME: &str = "projects.json";
 const SCHEMA_VERSION: u32 = 2;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Timestamp(pub i64);
 
 impl Timestamp {
@@ -53,6 +53,8 @@ impl<'de> Deserialize<'de> for Timestamp {
 #[serde(rename_all = "camelCase")]
 pub struct ExportedProject {
     pub id: String,
+    #[serde(default)]
+    pub task_review: crate::store::reviews::TaskReview,
     #[serde(flatten)]
     pub details: ProjectDraft,
     pub sources: Vec<String>,
@@ -73,6 +75,7 @@ impl From<Project> for ExportedProject {
     fn from(project: Project) -> Self {
         Self {
             id: project.id,
+            task_review: project.task_review,
             details: project.details,
             sources: project.sources,
             updated_at: Timestamp(project.updated_at),

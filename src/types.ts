@@ -2,9 +2,20 @@ export type Source = 'codex' | 'claude' | 'agy' | 'cursor';
 export type ProjectStatus = 'not_started' | 'in_progress' | 'waiting' | 'on_hold' | 'completed';
 
 export type RemainingTask = {
+  // Only the editor carries this through drag, rename and deletion.
+  taskId?: string;
   title: string;
   importance: 'high' | 'medium' | 'low' | null;
   priority: number | null;
+};
+
+export type Evidence = { note: string; links: string[] };
+export type TaskReview = {
+  active: { id: string; title: string; candidate: Evidence | null }[];
+  history: {
+    taskId: string; task: RemainingTask; evidence: Evidence;
+    completedAt: string; confirmedBy: string; reopenedAt: string | null; revision: number;
+  }[];
 };
 
 export type ProjectDraft = {
@@ -22,6 +33,7 @@ export type ProjectDraft = {
 
 export type Project = ProjectDraft & {
   id: string;
+  taskReview: TaskReview;
   sources: Source[];
   updatedAt: number;
   lastActivity: number | null;

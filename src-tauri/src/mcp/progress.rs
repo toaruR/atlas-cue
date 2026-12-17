@@ -187,6 +187,7 @@ pub fn briefing(path: &Path, store: Option<&Store>, args: Briefing) -> Result<Va
                 "progress":truncate_chars(&p.details.progress, 240),
                 "nextStep":truncate_chars(&p.details.next_step, 160),
                 "remainingTaskCount":p.details.remaining_tasks.len(),
+                "completionCandidateCount":p.task_review.active.iter().filter(|r|r.candidate.is_some()).count(),
                 "topRemainingTask":p.details.remaining_tasks.first().map(|task| json!({
                     "title":truncate_chars(&task.title, 160),
                     "importance":task.importance, "priority":task.priority

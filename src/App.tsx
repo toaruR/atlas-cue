@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { TaskEditor, TaskSummary } from './RemainingTasks';
+import { TaskReviewPanel, candidateCount, editableTasks } from './TaskReview';
 import { emptyDraft, type Creation, type Dashboard, type Project, type ProjectDraft, type ProjectStatus, type ScanReport, type SetupCommand, type SetupSelection, type SetupStep, type Source } from './types';
 import brand from './brand.png';
 
@@ -56,7 +57,7 @@ function loadView(): ViewState {
   }
 }
 
-type ModalState ={ kind: 'new' | 'settings' | 'commands' } | { kind: 'edit'; project: Project } | { kind: 'export'; path: string };
+type ModalState = { kind: 'new' | 'settings' | 'commands' } | { kind: 'edit'; project: Project; review?: boolean } | { kind: 'export'; path: string };
 
 const filters: { id: Filter; label: string; icon: 'grid' | Source | 'edit' }[] = [
   { id: 'all', label: 'すべてのプロジェクト', icon: 'grid' },
@@ -129,13 +130,14 @@ const stepLabels: Record<SetupStep['status'], string> = {
   succeeded: '完了', already_present: '設定済み', failed: '失敗', pending: '未実行',
 };
 
-function ProjectEditor({ project, commands, close, onSaved, onDeleted }: {
+function ProjectEditor({ project, commands, close, onSaved, onDeleted, review, onReviewed }: {
   project?: Project; commands: SetupCommand[]; close: () => void; onSaved: (keepOpen?: boolean) => Promise<void>;
+  review?: boolean; onReviewed: (updated: Project) => void;
   onDeleted: (id: string) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<ProjectDraft>(() => project
     ? { name: project.name, path: project.path, status: project.status, priority: project.priority, purpose: project.purpose, goal: project.goal,
-      progress: project.progress, nextStep: project.nextStep, remainingTasks: project.remainingTasks, links: project.links }
+      progress: project.progress, nextStep: project.nextStep, remainingTasks: editableTasks(project), links: project.links }
     : { ...emptyDraft });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -164,7 +166,11 @@ function ProjectEditor({ project, commands, close, onSaved, onDeleted }: {
         return;
       }
       if (project) {
-        await invoke<string>('save_project', { id: project.id, draft, expectedUpdatedAt: project.updatedAt });
+        const remainingTasks = draft.remainingTasks.map(({ title, priority, importance }) => ({ title, priority, importance }));
+        await invoke<string>('save_project', {
+          id: project.id, draft: { ...draft, remainingTasks }, expectedUpdatedAt: project.updatedAt,
+          taskIds: draft.remainingTasks.map(task => task.taskId ?? null),
+        });
       } else {
         const result = await invoke<Creation>('create_project', {
           draft, selection: hasFolder ? selection : { initializeGit: false, commandIds: [] },
@@ -201,7 +207,7 @@ function ProjectEditor({ project, commands, close, onSaved, onDeleted }: {
       <div className="modal-body delete-project">
         <div className="delete-target"><strong>{project.name}</strong><span>{project.path}</span></div>
         <p><strong>元のフォルダー、ソースコード、Git 履歴は残ります。</strong></p>
-        <p>台帳の記録、残タスク、引き継ぎは削除され、元に戻せません。</p>
+        <p>台帳の記録、残タスク、完了履歴、引き継ぎは削除され、元に戻せません。</p>
         <p>このフォルダーは自動登録の対象から外れます。「新規追加」で再登録できます。</p>
         {error && <div className="form-error" role="alert">{error}</div>}
       </div>
@@ -277,6 +283,12 @@ function ProjectEditor({ project, commands, close, onSaved, onDeleted }: {
           <textarea value={draft[key]} placeholder={placeholder} rows={2} disabled={busy}
             onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
         </label>)}
+        {project && <TaskReviewPanel project={project} jump={review} busy={busy} setBusy={setBusy}
+          dirty={draft.path !== project.path || JSON.stringify(draft.remainingTasks) !== JSON.stringify(editableTasks(project))}
+          onChange={updated => {
+            setDraft(previous => ({ ...previous, remainingTasks: editableTasks(updated) }));
+            onReviewed(updated);
+          }} />}
         <TaskEditor tasks={draft.remainingTasks} busy={busy} onChange={remainingTasks => setDraft({ ...draft, remainingTasks })} />
         {error && <div className="form-error" role="alert">{error}</div>}
       </div>}
@@ -466,10 +478,10 @@ export function App() {
     setNotice({ text: String(error), error: true });
   }
 
-  async function openProject(id: string) {
+  async function openProject(id: string, review = false) {
     try {
       const project = (await refresh()).projects.find(entry => entry.id === id);
-      if (project) setModal({ kind: 'edit', project });
+      if (project) setModal({ kind: 'edit', project, review });
     } catch (error) {
       showError(error);
     }
@@ -504,6 +516,30 @@ export function App() {
       showError(error);
     });
   }, []);
+
+  // Other SQLite connections (including MCP) can submit candidates while the app is open.
+  const ledgerVersion = useRef<number | null>(null);
+  useEffect(() => {
+    if (modal) return;
+    let stopped = false;
+    async function check() {
+      if (document.hidden) return;
+      try {
+        const version = await invoke<number>('ledger_version');
+        if (stopped || ledgerVersion.current === version) return;
+        if (ledgerVersion.current !== null) await refresh();
+        ledgerVersion.current = version;
+      } catch (error) { if (!stopped) showError(error); }
+    }
+    void check();
+    const timer = window.setInterval(check, 4000);
+    window.addEventListener('focus', check);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      window.removeEventListener('focus', check);
+    };
+  }, [modal]);
 
   useEffect(() => {
     try {
@@ -625,6 +661,10 @@ export function App() {
                 <span className={'project-monogram tone-' + (project.name.codePointAt(0)! % 4)} aria-hidden="true">{initials(project.name)}</span>
                 <div className="project-text">
                   <button className="project-name" type="button">{project.name}</button>
+                  {candidateCount(project) > 0 && <button className="review-badge" type="button"
+                    onClick={event => { event.stopPropagation(); void openProject(project.id, true); }}>
+                    <Icon name="check" size={14} />完了候補 {candidateCount(project)}件
+                  </button>}
                   {project.path && <div className="project-path" title={project.path}>{project.path}</div>}
                   {!project.path && project.purpose && <div className="project-path">{project.purpose}</div>}
                   <TaskSummary tasks={project.remainingTasks} />
@@ -664,7 +704,13 @@ export function App() {
     </main>
 
     {(modal?.kind === 'new' || modal?.kind === 'edit') &&
-      <ProjectEditor project={modal.kind === 'edit' ? modal.project : undefined} commands={data.setupCommands} close={close} onSaved={async keepOpen => {
+      <ProjectEditor project={modal.kind === 'edit' ? modal.project : undefined} commands={data.setupCommands} close={close}
+        review={modal.kind === 'edit' && modal.review}
+        onReviewed={project => {
+          setModal({ kind: 'edit', project });
+          setData(previous => ({ ...previous, projects: previous.projects.map(p => p.id === project.id ? project : p) }));
+          void refresh().catch(showError);
+        }} onSaved={async keepOpen => {
         if (modal.kind === 'new') { setFilter('all'); setStatusFilter([]); setQuery(''); }
         if (!keepOpen) close();
         try {

@@ -67,6 +67,77 @@ fn content(response: Value) -> Value {
 }
 
 #[test]
+fn mcp_can_propose_but_cannot_confirm_or_corrupt_legacy_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("atlas-cue.sqlite3");
+    let project = dir.path().join("project");
+    fs::create_dir_all(project.join(".git/objects")).unwrap();
+    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let mut writer = McpProcess::start("--mcp-enrich", &db);
+    let mut reader = McpProcess::start("--mcp", &dir.path().join("projects.json"));
+    let tools = writer.request(0, "tools/list", json!({}));
+    assert!(tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "propose_task_completion"));
+    // Seed the original format without any task IDs.
+    conn.execute("INSERT INTO projects(id,name,path,remaining_tasks,updated_at) VALUES('p','project',?1,?2,1)",
+        [project.to_str().unwrap(),r#"[{"title":"first","priority":1},{"title":"second","priority":2}]"#]).unwrap();
+    let args = json!({"projectId":"p"});
+    let context = content(writer.call(1, "get_project_context", args.clone()));
+    let p = &context["projects"][0];
+    let id = &p["taskReview"]["active"][0]["id"];
+    let tool = "propose_task_completion";
+    let links = json!(["codex://threads/12345678-abcd-1234-1234-123456789012"]);
+    let proposal = json!({"projectId":"p","expectedUpdatedAt":p["updatedAt"],"taskId":id,
+        "note":"Windows確認済み。WSLは対象外。","links":links});
+    assert_eq!(
+        reader.call(2, tool, proposal.clone())["error"]["code"],
+        -32602
+    );
+    let result = content(writer.call(3, tool, proposal.clone()));
+    assert_eq!(result["pendingApproval"], true);
+    assert_eq!(result["snapshotUpdated"], true);
+    assert_eq!(writer.call(4, tool, proposal)["result"]["isError"], true);
+    assert_eq!(
+        writer.call(5, "review_completion", json!({"action":"approve"}))["error"]["code"],
+        -32602
+    );
+    for client in [&mut writer, &mut reader] {
+        let context = content(client.call(6, "get_project_context", args.clone()));
+        let project = &context["projects"][0];
+        assert_eq!(project["remainingTasks"], p["remainingTasks"]);
+        assert_eq!(
+            project["taskReview"]["active"][0]["candidate"]["links"],
+            links
+        );
+        assert_eq!(project["taskReview"]["history"], json!([]));
+        let summary = content(client.call(7, "get_project_briefing", args.clone()));
+        assert_eq!(summary["projects"][0]["completionCandidateCount"], 1);
+        assert_eq!(summary["projects"][0]["remainingTaskCount"], 2);
+    }
+    let saved=content(writer.call(8,"update_project",json!({"projectId":"p","expectedUpdatedAt":result["updatedAt"],
+        "updates":{"remainingTasks":[{"title":"first","priority":3},{"title":"second","priority":1}]}})));
+    let context = content(writer.call(9, "get_project_context", args.clone()));
+    assert_eq!(context["projects"][0]["taskReview"]["active"][1]["id"], *id);
+    assert_eq!(
+        context["projects"][0]["taskReview"]["active"][1]["candidate"]["links"],
+        links
+    );
+    assert!(writer.call(
+        10,
+        "update_project",
+        json!({"projectId":"p","expectedUpdatedAt":saved["updatedAt"],
+        "updates":{"taskReview":{"history":[]}}})
+    )["error"]
+        .is_object());
+    reader.finish();
+    writer.finish();
+}
+
+#[test]
 fn mcp_process_reads_the_current_snapshot_and_only_lists_read_tools() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("状況 export.json");

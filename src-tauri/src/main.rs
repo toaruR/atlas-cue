@@ -17,6 +17,7 @@ use std::{
 };
 
 use serde::Serialize;
+use store::reviews::{Change, Decision, Evidence};
 use store::{Dashboard, ProjectDraft, Result, Store};
 use tauri::{AppHandle, Manager, State};
 
@@ -45,11 +46,68 @@ fn save_project(
     id: Option<String>,
     draft: ProjectDraft,
     expected_updated_at: Option<i64>,
+    task_ids: Option<Vec<Option<String>>>,
 ) -> Result<String> {
     state
         .store
-        .save_at_revision(id.as_deref(), draft, expected_updated_at)
+        .save_with_task_ids(id.as_deref(), draft, expected_updated_at, task_ids)
         .map(|report| report.project_id)
+}
+
+#[tauri::command]
+fn ledger_version(state: State<'_, AppState>) -> Result<i64> {
+    state.store.data_version()
+}
+
+#[tauri::command]
+fn propose_completion(
+    state: State<'_, AppState>,
+    id: String,
+    expected_updated_at: i64,
+    task_id: String,
+    evidence: Evidence,
+) -> Result<store::Project> {
+    state.store.change_tasks(
+        &id,
+        expected_updated_at,
+        Change::Propose { task_id, evidence },
+    )
+}
+
+#[tauri::command]
+fn review_completion(
+    state: State<'_, AppState>,
+    id: String,
+    expected_updated_at: i64,
+    action: Decision,
+    task_ids: Vec<String>,
+) -> Result<store::Project> {
+    state.store.change_tasks(
+        &id,
+        expected_updated_at,
+        Change::Decide { action, task_ids },
+    )
+}
+
+#[tauri::command]
+async fn open_evidence_link(link: String) -> Result<()> {
+    if !store::reviews::valid_link(&link) {
+        return Err("開けない形式のリンクです。".into());
+    }
+    #[cfg(windows)]
+    {
+        use windows::{core::HSTRING, Foundation::Uri, System::Launcher};
+        let error = |_| "リンクを開けませんでした。".to_owned();
+        let url = Uri::CreateUri(&HSTRING::from(link)).map_err(error)?;
+        if Launcher::LaunchUriAsync(&url)
+            .map_err(error)?
+            .await
+            .map_err(error)?
+        {
+            return Ok(());
+        }
+    }
+    Err("リンクを開けませんでした。URLをコピーしてご利用ください。".into())
 }
 
 #[tauri::command]
@@ -198,6 +256,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             dashboard,
+            ledger_version,
+            propose_completion,
+            review_completion,
+            open_evidence_link,
             save_project,
             delete_project,
             set_setup_commands,
