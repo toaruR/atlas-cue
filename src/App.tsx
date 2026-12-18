@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { TaskEditor, TaskSummary } from './RemainingTasks';
+import { rankedTasks } from './taskList';
 import { TaskReviewPanel, candidateCount, editableTasks } from './TaskReview';
 import { emptyDraft, type Creation, type Dashboard, type Project, type ProjectDraft, type ProjectStatus, type ScanReport, type SetupCommand, type SetupSelection, type SetupStep, type Source } from './types';
 import brand from './brand.png';
@@ -450,12 +451,43 @@ function ScopeEditor({ root, days, close, onSaved }: {
   </Modal>;
 }
 
+function TaskList({ rows, openProject }: {
+  rows: ReturnType<typeof rankedTasks>;
+  openProject: (id: string, review?: boolean) => void;
+}) {
+  return <table className="projects task-list">
+    <thead><tr>
+      <th>残タスク</th><th className="task-owner">プロジェクト名</th>
+      <th className="task-ranks">優先順位<br />プロジェクト × タスク</th>
+      <th className="task-score" aria-sort="ascending">スコア ↑</th>
+      <th aria-label="詳細" />
+    </tr></thead>
+    <tbody>{rows.map(({ project, task, review, score }) =>
+      <tr key={project.id + ':' + review.id} onClick={() => openProject(project.id)}>
+        <td><div className="project-text">
+          <button className="project-name" type="button">{task.title}</button>
+          {review.candidate && <button className="review-badge" type="button"
+            onClick={event => { event.stopPropagation(); openProject(project.id, true); }}>
+            <Icon name="check" size={14} />完了候補
+          </button>}
+        </div></td>
+        <td className="task-owner" title={project.path}>{project.name}</td>
+        <td className="task-ranks">{project.priority ?? '未設定'} × {task.priority ?? '未設定'}</td>
+        <td className="task-score" title={`プロジェクト ${project.priority ?? '未設定'} × タスク ${task.priority ?? '未設定'}`}>{score === null
+          ? <span className="priority-unset">未設定</span>
+          : <span className="project-priority">{score}</span>}</td>
+        <td className="table-arrow"><Icon name="right" size={16} /></td>
+      </tr>)}</tbody>
+  </table>;
+}
+
 export function App() {
   const [data, setData] = useState<Dashboard>(initial);
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [view] = useState(loadView);
+  const [taskView, setTaskView] = useState(false);
   const [filter, setFilter] = useState<Filter>(view.filter);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(view.statusFilter);
   const [query, setQuery] = useState(view.query);
@@ -572,27 +604,36 @@ export function App() {
     }
   }
 
-  const counts = Object.fromEntries(filters.map(item => [
-    item.id, data.projects.filter(project => filterMatches(project, item.id)).length,
+  const navigation = filters.map(item => taskView && item.id === 'all' ? { ...item, label: 'すべてのタスク' } : item);
+  const counts = Object.fromEntries(navigation.map(item => [
+    item.id, data.projects.filter(project => filterMatches(project, item.id))
+      .reduce((count, project) => count + (taskView ? project.remainingTasks.length : 1), 0),
   ])) as Record<Filter, number>;
   const keywords = normalizeSearch(query.trim()).split(/\s+/u).filter(Boolean);
-  const visible = data.projects.filter(project => {
-    if (!filterMatches(project, filter)) return false;
-    if (statusFilter.length && !statusFilter.includes(project.status ?? 'unset')) return false;
-    const haystack = normalizeSearch([project.name, project.path, project.purpose, project.goal,
+  function matches(fields: string[]) {
+    if (!keywords.length) return true;
+    const haystack = normalizeSearch(fields.join('\n'));
+    return keywords.every(keyword => haystack.includes(keyword));
+  }
+  const filtered = data.projects.filter(project => filterMatches(project, filter)
+    && (!statusFilter.length || statusFilter.includes(project.status ?? 'unset')));
+  const tasks = taskView ? rankedTasks(filtered).filter(({ project, task }) =>
+    matches([project.name, project.path, task.title])) : [];
+  const visible = taskView ? [] : filtered.filter(project =>
+    matches([project.name, project.path, project.purpose, project.goal,
       project.progress, project.nextStep, project.links, statusLabel(project.status),
       ...project.remainingTasks.map(task => task.title),
-      ...project.sources.map(source => sourceLabels[source])].join('\n'));
-    return keywords.every(keyword => haystack.includes(keyword));
-  }).sort((a, b) => sortProjects(a, b, sort));
-  const resultTitle = filters.find(item => item.id === filter)!.label;
+      ...project.sources.map(source => sourceLabels[source])])).sort((a, b) => sortProjects(a, b, sort));
+  const resultTitle = navigation.find(item => item.id === filter)!.label;
+  const resultCount = taskView ? tasks.length : visible.length;
+  const searchLabel = taskView ? 'タスクを検索' : 'プロジェクトを検索';
   const close = () => setModal(null);
 
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><img src={brand} alt="" width="28" height="28" /><span>atlas-cue</span></div>
-      <nav className="navigation" aria-label="プロジェクトを絞り込む">
-        {filters.map(item => <button className={'nav-item ' + (filter === item.id ? 'selected' : '')}
+      <nav className="navigation" aria-label={taskView ? 'タスクを絞り込む' : 'プロジェクトを絞り込む'}>
+        {navigation.map(item => <button className={'nav-item ' + (filter === item.id ? 'selected' : '')}
           key={item.id} type="button" onClick={() => setFilter(item.id)} aria-pressed={filter === item.id} title={item.label}>
           <Icon name={item.icon} size={17} /><span>{item.label}</span><span className="nav-count">{counts[item.id]}</span>
         </button>)}
@@ -613,36 +654,41 @@ export function App() {
 
     <main className="workspace">
       <div className="workspace-inner">
+        <div className="list-switch" role="group" aria-label="一覧の切り替え">
+          <button type="button" aria-pressed={!taskView} onClick={() => setTaskView(false)}>プロジェクト一覧</button>
+          <button type="button" aria-pressed={taskView} onClick={() => setTaskView(true)}>タスク一覧</button>
+        </div>
         <section className="registry" aria-labelledby="result-heading">
           <div className="registry-header">
-            <div className="result-title"><h2 id="result-heading">{resultTitle}</h2><span>{visible.length}</span></div>
+            <div className="result-title"><h2 id="result-heading">{resultTitle}</h2><span>{resultCount}</span></div>
             <div className="registry-tools">
               <label className="search-box">
                 <Icon name="search" size={17} />
-                <input ref={searchRef} type="search" aria-label="プロジェクトを検索" placeholder="プロジェクトを検索"
+                <input ref={searchRef} type="search" aria-label={searchLabel} placeholder={searchLabel}
                   value={query} onChange={event => setQuery(event.target.value)} />
                 {!query && <kbd>/</kbd>}
               </label>
               <StatusPicker value={statusFilter} onChange={setStatusFilter} />
-              <label className="sort-box">
+              {!taskView && <label className="sort-box">
                 <select aria-label="並び替え" value={sort} onChange={event => setSort(event.target.value as Sort)}>
                   <option value="updated">台帳の更新順</option><option value="activity">最終活動順</option><option value="name">名前順</option>
                   <option value="status">ステータス順</option>
                   <option value="priority">優先順位 ↑</option>
                   <option value="priorityDesc">優先順位 ↓</option>
                 </select><Icon name="down" size={14} />
-              </label>
+              </label>}
               <button className="button secondary square-button" onClick={() => void scan()} disabled={scanning || loading}
                 title={scanning ? 'スキャン中…' : '再スキャン'} aria-label={scanning ? 'スキャン中' : '再スキャン'}>
                 <span className={scanning ? 'spin' : ''}><Icon name="refresh" size={16} /></span>
               </button>
-              <button className="button primary" onClick={() => setModal({ kind: 'new' })}>
+              {!taskView && <button className="button primary" onClick={() => setModal({ kind: 'new' })}>
                 <Icon name="plus" size={17} />新規追加
-              </button>
+              </button>}
             </div>
           </div>
 
-          {visible.length > 0 ? <table className="projects">
+          {tasks.length > 0 ? <TaskList rows={tasks} openProject={openProject} />
+            : visible.length > 0 ? <table className="projects">
             <thead><tr>
               <th>プロジェクト名</th>
               <th className="priority-column" scope="col"
@@ -682,14 +728,15 @@ export function App() {
           </table> : <div className="empty">
             <div className="empty-icon"><Icon name={query ? 'search' : 'folder'} size={24} /></div>
             <h3>{loading || (scanning && !data.projects.length) ? 'プロジェクトを読み込み中'
-              : query || filter !== 'all' || statusFilter.length > 0 ? '一致するプロジェクトがありません' : 'プロジェクトがまだありません'}</h3>
-            {!loading && !scanning && !query && filter === 'all' && !statusFilter.length &&
+              : query || filter !== 'all' || statusFilter.length > 0 ? (taskView ? '一致するタスクがありません' : '一致するプロジェクトがありません')
+              : taskView ? '残タスクはありません' : 'プロジェクトがまだありません'}</h3>
+            {!taskView && !loading && !scanning && !query && filter === 'all' && !statusFilter.length &&
               <button className="button secondary" onClick={() => setModal({ kind: 'new' })}><Icon name="plus" size={16} />新規追加</button>}
           </div>}
           <div className="registry-footer">
             <span><Icon name="clock" size={14} />最終スキャン {data.lastScan ? dateTime.format(data.lastScan) : '—'}</span>
             {data.scanRoot && <span className="footer-scope" title={data.scanRoot}>検出範囲　{data.scanRoot}</span>}
-            <span className="footer-count">{visible.length} 件を表示</span>
+            <span className="footer-count">{resultCount} 件を表示</span>
           </div>
         </section>
 
