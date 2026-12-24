@@ -1,4 +1,4 @@
-<!-- knowledge-kit:begin section=agents-entry version=1.21.0 -->
+<!-- knowledge-kit:begin section=agents-entry version=1.22.0 -->
 # AGENTS.md
 
 ## 最重要: CLAUDE.md を必ず先に読むこと

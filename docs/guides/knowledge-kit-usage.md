@@ -1,4 +1,4 @@
-<!-- knowledge-kit:begin section=usage-guide version=1.21.0 -->
+<!-- knowledge-kit:begin section=usage-guide version=1.22.0 -->
 # 知見記録キットの使い方
 
 このプロジェクトには、知見記録キットにより「知見の自動記録 → 定期整理 → コミット」の

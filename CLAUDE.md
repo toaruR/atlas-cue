@@ -1,4 +1,4 @@
-<!-- knowledge-kit:begin section=general-instructions version=1.21.0 -->
+<!-- knowledge-kit:begin section=general-instructions version=1.22.0 -->
 ## Communication Style
 - Use Caveman mode.
 - Drop filler words, preambles, and recaps.
@@ -45,7 +45,7 @@ The following protocol applies **ONLY during `strict-goal` workflows** (e.g., re
 - **Autonomous Scope Selection**: On `strict-goal design`, select rubric at `loop_open` based on prompt boundaries: generic `design` (8 criteria) for software/classes, or `design.harness` (18 criteria) for agent/harness infrastructure.
 <!-- knowledge-kit:end section=general-instructions -->
 
-<!-- knowledge-kit:begin section=recording-rules version=1.21.0 -->
+<!-- knowledge-kit:begin section=recording-rules version=1.22.0 -->
 ## 知見の記録ルール
 
 **作業中に重要な知見を発見したら、ユーザーの指示を待たず自動で記録すること。**
@@ -61,7 +61,7 @@ The following protocol applies **ONLY during `strict-goal` workflows** (e.g., re
 `verification-promote` が有効な移植先では、通常作業中に同じ失敗を二度目に観測したら `verification-promote` として分類を開始する。
 <!-- knowledge-kit:end section=recording-rules -->
 
-<!-- knowledge-kit:begin section=gotchas version=1.21.0 -->
+<!-- knowledge-kit:begin section=gotchas version=1.22.0 -->
 ## ハマりポイント
 
 <!--
