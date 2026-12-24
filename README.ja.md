@@ -82,6 +82,7 @@ WSL のフォルダーは Windows から開けるパス（例 `\\wsl.localhost\U
 | `append_project_handoff` | 作業内容、検証結果、障害、次の一手、質問や返信を記録します。台帳の記入欄はそのまま残ります。 |
 | `create_project` | 追加を頼まれたフォルダーを登録します。フォルダー自身か直下の子フォルダーに Git リポジトリが必要です。Git の初期化と連動コマンドは実行しません。台帳から削除したフォルダーは登録できません。 |
 | `update_project` | 指定した項目だけを更新します。`expectedUpdatedAt` で、ほかの更新との競合を検出します。 |
+| `delete_project` | 削除を頼まれた1件を、記録、残タスク、引き継ぎごと台帳から外します。元には戻せません。名前と `expectedUpdatedAt` の一致が必要です。フォルダーと Git 履歴は残り、再登録できるのはアプリの「新規追加」だけです。 |
 | `get_project_evidence` | README、`docs`、直近のセッションの抜粋を返します。`includeWhenComplete: true` で空欄がない案件も確認できます。 |
 | `fill_project_context` | 空欄の項目だけを、根拠の ID とともに埋めます。埋めた項目は、詳細画面に「AI 補完」と表示されます。 |
 | `notify_desktop` | Windows のデスクトップ通知を出します。長い作業の完了や判断待ちを知らせるのに使います。両モードで使えます。 |
