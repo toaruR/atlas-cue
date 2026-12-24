@@ -576,12 +576,28 @@ impl Store {
         self.save_with_task_ids(id, draft, expected_updated_at, None)
     }
 
+    /// Registers a project for an agent. Only a person can bring back a folder removed in the app.
+    pub fn create_unless_excluded(&self, draft: ProjectDraft) -> Result<SaveReport> {
+        self.write_project(None, draft, None, None, false)
+    }
+
     pub fn save_with_task_ids(
+        &self,
+        id: Option<&str>,
+        draft: ProjectDraft,
+        expected_updated_at: Option<i64>,
+        task_ids: Option<Vec<Option<String>>>,
+    ) -> Result<SaveReport> {
+        self.write_project(id, draft, expected_updated_at, task_ids, true)
+    }
+
+    fn write_project(
         &self,
         id: Option<&str>,
         mut draft: ProjectDraft,
         expected_updated_at: Option<i64>,
         task_ids: Option<Vec<Option<String>>>,
+        clear_exclusion: bool,
     ) -> Result<SaveReport> {
         draft.validate()?;
         let name = draft.name.trim();
@@ -638,6 +654,21 @@ impl Store {
             return Err(
                 "このフォルダーは登録済みです。一覧から該当プロジェクトを編集できます。".into(),
             );
+        }
+        if !clear_exclusion {
+            let excluded: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM scan_exclusions WHERE path_key = ?1)",
+                    [&key],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
+            if excluded {
+                return Err(
+                    "このフォルダーは台帳から削除されています。再登録するには、アプリの「新規追加」から登録してください。"
+                        .into(),
+                );
+            }
         }
         if folder.has_own_repo {
             if let Some(parent) = Path::new(&path).parent() {

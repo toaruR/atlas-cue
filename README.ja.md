@@ -80,6 +80,7 @@ WSL のフォルダーは Windows から開けるパス（例 `\\wsl.localhost\U
 | `get_project_context` | プロジェクトの情報を返します。引数なしなら全件、`projectId` を指定すると1件です。 |
 | `get_project_handoffs` | 1件のプロジェクトの作業報告、質問、返信を新しい順に読みます。 |
 | `append_project_handoff` | 作業内容、検証結果、障害、次の一手、質問や返信を記録します。台帳の記入欄はそのまま残ります。 |
+| `create_project` | 追加を頼まれたフォルダーを登録します。フォルダー自身か直下の子フォルダーに Git リポジトリが必要です。Git の初期化と連動コマンドは実行しません。台帳から削除したフォルダーは登録できません。 |
 | `update_project` | 指定した項目だけを更新します。`expectedUpdatedAt` で、ほかの更新との競合を検出します。 |
 | `get_project_evidence` | README、`docs`、直近のセッションの抜粋を返します。`includeWhenComplete: true` で空欄がない案件も確認できます。 |
 | `fill_project_context` | 空欄の項目だけを、根拠の ID とともに埋めます。埋めた項目は、詳細画面に「AI 補完」と表示されます。 |

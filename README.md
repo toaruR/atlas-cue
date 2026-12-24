@@ -80,6 +80,7 @@ Auto-registration stores only the folder, detection source, and last activity ti
 | `get_project_context` | Returns project information: all projects with no arguments, or one project when given a `projectId`. |
 | `get_project_handoffs` | Reads a project's reports, questions and replies, newest first. |
 | `append_project_handoff` | Records a summary, verification, blocker, next step, question or reply while preserving the project's fields. |
+| `create_project` | Registers a folder you ask to add. It must already contain a Git repository, directly or in a direct child. It does not initialize Git or run linked commands, and it refuses folders you removed from the ledger. |
 | `update_project` | Updates only the fields you specify. `expectedUpdatedAt` detects conflicts with other updates. |
 | `get_project_evidence` | Returns excerpts from the README, `docs` and recent sessions. Set `includeWhenComplete` to `true` to review projects with no empty fields. |
 | `fill_project_context` | Fills only empty fields, together with the IDs of the supporting evidence. Filled fields are labeled "AI 補完" (AI-filled) on the detail screen. |
