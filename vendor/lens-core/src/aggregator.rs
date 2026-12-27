@@ -745,16 +745,20 @@ impl Aggregator {
             self.rows.remove(key);
             return;
         }
-        // Follow the session order shown in the detail pane. A delegated task is
-        // not a user request. Sanitize once here, before caching or emitting rows.
-        let last_user_message = ordered.iter().find_map(|(uid, _)| {
-            let state = &self.table.get(uid)?.input.state;
-            if !matches!(state.kind, SessionKind::TopLevel | SessionKind::Fork) {
-                return None;
-            }
-            let text = state.last_user.as_deref()?.trim();
-            (!text.is_empty()).then(|| san(text))
-        });
+        // Follow the session order shown in the detail pane. Delegated tasks are
+        // excluded. Sanitize once here, before caching or emitting rows.
+        let latest_preview = |pick: fn(&SessionState) -> Option<&str>| {
+            ordered.iter().find_map(|(uid, _)| {
+                let state = &self.table.get(uid)?.input.state;
+                if !matches!(state.kind, SessionKind::TopLevel | SessionKind::Fork) {
+                    return None;
+                }
+                let text = pick(state)?.trim();
+                (!text.is_empty()).then(|| san(text))
+            })
+        };
+        let last_user_message = latest_preview(|s| s.last_user.as_deref());
+        let last_assistant_message = latest_preview(|s| s.last_assistant.as_deref());
         let row = ProjectActivity {
             key: key.to_string(),
             name,
@@ -762,6 +766,7 @@ impl Aggregator {
             last_updated_at: last.map(|(t, _)| t.to_rfc3339()),
             last_updated_source: last.map_or(TimeSource::FileMtime, |(_, s)| s),
             last_user_message,
+            last_assistant_message,
             updating,
             updating_confidence: (updating && conf == Confidence::Low).then_some(Confidence::Low),
             origin_available,

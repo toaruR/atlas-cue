@@ -1,5 +1,6 @@
 //! Per-session turn state machine and status evaluation (architecture-v3 §5.3).
 
+use crate::claude_project::ThreadState;
 use crate::consts::{RECENT_WRITE_SECS, STALE_SECS};
 use crate::model::{Confidence, SessionKind, Status, StatusValue};
 use crate::redact;
@@ -36,6 +37,8 @@ pub struct SessionState {
     pub title_rank: u8,
     pub last_user: Option<String>,
     pub last_assistant: Option<String>,
+    /// Only used by Claude desktop app project threads.
+    pub project_thread: ThreadState,
     /// Latest plaintext reasoning; display only (not counted as a step, not used for knowledge).
     pub last_thinking: Option<String>,
 
@@ -73,6 +76,7 @@ impl SessionState {
             title_rank: 0,
             last_user: None,
             last_assistant: None,
+            project_thread: ThreadState::default(),
             last_thinking: None,
             turn: None,
             turn_changed_at: None,
@@ -118,6 +122,7 @@ impl SessionState {
             self.title = Some(shaped.clone());
         }
         self.last_user = Some(shaped);
+        self.project_thread.reply_posted = false;
         self.step_count += 1;
         self.activity();
         self.start_turn(ts, "human message");

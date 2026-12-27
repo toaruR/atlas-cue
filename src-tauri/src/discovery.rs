@@ -16,6 +16,9 @@ use lens_core::{
 
 pub const LOOKBACK_DAYS: u64 = 7;
 
+/// Claude desktop app data. lens-core also needs this source to find the app's thread names.
+const CLAUDE_APP_REMOTE: &str = "claude-app-remote";
+
 #[derive(Debug)]
 pub struct Observation {
     pub key: String,
@@ -42,6 +45,7 @@ pub fn local_sources() -> Vec<SourceConfig> {
                     | "agy-local"
                     | "agy-cli"
                     | "agy-ide"
+                    | CLAUDE_APP_REMOTE
             )
         })
         .collect()
@@ -130,6 +134,13 @@ pub fn refresh_sessions(engine: &mut Engine) -> Snapshot {
     engine.process_all();
     let now = Utc::now();
     let mut snapshot = engine.snapshot(now);
+    // Its own sessions run in the cloud and have no local transcript; only the names are used.
+    snapshot
+        .sources
+        .retain(|source| source.source_id != CLAUDE_APP_REMOTE);
+    snapshot
+        .sessions
+        .retain(|session| session.source_id != CLAUDE_APP_REMOTE);
     // A recently touched database can still contain old conversations.
     let cutoff = now - chrono::TimeDelta::days(LOOKBACK_DAYS as i64);
     snapshot.sessions.retain(|session| {

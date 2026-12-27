@@ -25,7 +25,7 @@ mod thread_names;
 pub use sources::{default_sources, SourceConfig};
 use sources::matches_source;
 use parser::Parser;
-use thread_names::ThreadNameCache;
+use thread_names::{AppThreadName, ThreadNameCache};
 
 struct TrackedFile {
     source: usize,
@@ -58,6 +58,8 @@ pub struct Engine {
     full_parses: BTreeMap<String, u64>,
     /// Codex `session_index.jsonl` cache per source index: (mtime, len, id -> thread_name).
     thread_names: HashMap<usize, ThreadNameCache>,
+    /// Claude desktop app thread names per `local_*.json`.
+    app_thread_names: HashMap<PathBuf, AppThreadName>,
     session_paths: BTreeMap<String, PathBuf>,
 }
 
@@ -77,6 +79,7 @@ impl Engine {
             max_age: DEFAULT_MAX_AGE,
             full_parses: BTreeMap::new(),
             thread_names: HashMap::new(),
+            app_thread_names: HashMap::new(),
             session_paths: BTreeMap::new(),
         }
     }
@@ -212,8 +215,8 @@ impl Engine {
             let mtime = tf.cursor.mtime.map(DateTime::<Utc>::from);
             for s in tf.parser.sessions() {
                 let mut state = s.clone();
-                if let Some(t) = self.thread_names.get(&tf.source).and_then(|c| c.2.get(&s.native_id)) {
-                    state.title = Some(t.clone());
+                if let Some(t) = self.thread_name(tf.source, s) {
+                    state.title = Some(t.to_string());
                 }
                 let projects = s
                     .cwd

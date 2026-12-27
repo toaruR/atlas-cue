@@ -250,6 +250,8 @@ pub mod v5 {
         pub last_updated_source: TimeSource,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub last_user_message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub last_assistant_message: Option<String>,
         pub updating: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub updating_confidence: Option<Confidence>,

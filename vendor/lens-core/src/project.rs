@@ -157,6 +157,14 @@ fn find_git_root(start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// True when an immediate subfolder of `dir` is a git repository (`.git` directory or file).
+/// Covers a project root that holds its repository one level down.
+fn has_child_repo(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.path().join(".git").exists())
+    })
+}
+
 impl ProjectResolver {
     pub fn resolve(&mut self, raw_cwd: &str) -> Option<ProjectRef> {
         self.resolve_in(raw_cwd, None)
@@ -169,14 +177,17 @@ impl ProjectResolver {
         if let Some(hit) = self.cache.get(&ck) {
             return hit.clone();
         }
-        let git = if n.wsl.is_some() || n.display.starts_with(r"\\") {
-            None
-        } else {
-            find_git_root(Path::new(&n.display))
-        };
+        // WSL and UNC paths are not searched on disk.
+        let local = n.wsl.is_none() && !n.display.starts_with(r"\\");
+        let git = if local { find_git_root(Path::new(&n.display)) } else { None };
         let project = match git.and_then(|r| normalize(&r.to_string_lossy(), None)) {
             Some(g) => ProjectRef { key: g.key, name: g.name, display_path: g.display, attribution: Attribution::GitRoot },
-            None => ProjectRef { key: n.key.clone(), name: n.name, display_path: n.display, attribution: Attribution::RawPath },
+            None => {
+                // No repo above: a repo one level down still makes this folder a repo project.
+                let child_repo = local && has_child_repo(Path::new(&n.display));
+                let attribution = if child_repo { Attribution::GitRoot } else { Attribution::RawPath };
+                ProjectRef { key: n.key.clone(), name: n.name, display_path: n.display, attribution }
+            }
         };
         self.cache.insert(ck, Some(project.clone()));
         Some(project)
@@ -217,6 +228,25 @@ mod tests {
         std::fs::write(wt.join(".git"), "gitdir: elsewhere").unwrap();
         let p = ProjectResolver::default().resolve(&wt.to_string_lossy()).unwrap();
         assert_eq!(p.attribution, Attribution::GitRoot);
+    }
+
+    #[test]
+    fn repo_one_level_down_counts_as_repo_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(root.join("repo").join(".git")).unwrap();
+        let p = ProjectResolver::default().resolve(&root.to_string_lossy()).unwrap();
+        assert_eq!(p.attribution, Attribution::GitRoot);
+        assert_eq!(p.name, "project");
+    }
+
+    #[test]
+    fn repo_two_levels_down_is_raw_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(root.join("a").join("repo").join(".git")).unwrap();
+        let p = ProjectResolver::default().resolve(&root.to_string_lossy()).unwrap();
+        assert_eq!(p.attribution, Attribution::RawPath);
     }
 
     #[test]

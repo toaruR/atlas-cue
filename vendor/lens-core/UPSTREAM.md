@@ -1,6 +1,6 @@
 # Agent Session Lens
 
-This directory contains a snapshot of the `lens-core` source from the local Agent Session Lens checkout at `D:\vagrant\harnesses\agent-session-lens` (checkout HEAD `8139915d10562a14df9f233b8b788459855817e4`).
+This directory contains a snapshot of the `lens-core` source from the local Agent Session Lens checkout at `D:\vagrant\harnesses\agent-session-lens` (checkout HEAD `de79655762fcd521dd5eae46c3da853c8020bd3b`).
 
 The crate manifest declares its workspace metadata locally and disables automatic binary targets. The [MIT license](LICENSE) is included.
 

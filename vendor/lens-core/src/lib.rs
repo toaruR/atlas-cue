@@ -5,6 +5,7 @@ pub mod agy;
 pub mod change_detector;
 pub mod claude;
 pub mod claude_app;
+pub mod claude_project;
 pub mod clock;
 pub mod clock_offset;
 pub mod codex;

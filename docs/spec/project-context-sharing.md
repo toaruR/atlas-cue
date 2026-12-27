@@ -36,6 +36,14 @@ SQLite 台帳を正本とし、アプリの起動時、プロジェクトの追�
 
 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`ANTIGRAVITY_HOME`（未指定なら `AGY_HOME`）による変更も反映する。Cursor は共有 DB 内の各セッションの更新時刻または作成時刻を使い、アーカイブ、下書き、一時セッション、リモート実行を除く。履歴の自動登録では会話本文を台帳や JSON に保存しない。
 
+Claude デスクトップアプリの「プロジェクト」のスレッドのうち、この PC で動くものは Claude Code の履歴として `%USERPROFILE%\.claude\projects` に残るので、`claude` として扱う。`get_project_evidence` が返す内容は次のとおり。
+
+- `lastUserMessage`: `<wake>` または `<relay>` に包まれた利用者の発言。無ければコーディネーターの依頼文を使う。発言時刻が古いものでは上書きしない。
+- `lastAssistantMessage`: 投稿ツールでスレッドに送った返信。
+- `title`: `%APPDATA%\Claude\claude-code-sessions` の `local_*.json` にあるスレッド名。履歴内で明示的に付けた名前があればそちらを優先する。
+
+クラウドで動くスレッドは本文が PC に残らないため、自動登録と `get_project_evidence` の対象にしない。Claude Code が会話の圧縮時に入れる要約文は、利用者の発言として扱わない。
+
 ## 残タスク
 
 プロジェクトごとに `remainingTasks` を持つ。既存の台帳や旧 JSON にこの項目がない場合と、自動登録時は空配列。現在地や次の一手からの自動転記は行わない。

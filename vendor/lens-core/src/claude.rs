@@ -1,5 +1,6 @@
 //! Claude Code adapter (jsonl-v2, architecture-v3 §2.1).
 
+use crate::claude_project;
 use crate::knowledge::KnowledgeKind;
 use crate::knowledge_extract::{CandidateEvidence, KnowledgeCandidate};
 use crate::model::SessionKind;
@@ -156,7 +157,8 @@ pub fn apply(
         "custom-title" => set_title(s, str_at(v, &["customTitle"]), 3),
         "ai-title" => set_title(s, str_at(v, &["aiTitle"]), 2),
         "user" => {
-            if !is_meta(v) {
+            // The message that starts a project thread is a meta record.
+            if !is_meta(v) || has_envelope(v) {
                 s.touch(ts);
                 apply_user(s, v, ts);
             }
@@ -189,7 +191,10 @@ fn is_meta(v: &Value) -> bool {
 
 /// Title order: custom-title (3) > ai-title (2) > first human message (rank 0, set by `human_message`).
 fn set_title(s: &mut SessionState, title: Option<&str>, rank: u8) {
-    let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) else {
+    let Some(t) = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !claude_project::is_placeholder_title(t))
+    else {
         return;
     };
     if s.title_rank <= rank {
@@ -246,19 +251,55 @@ fn apply_user(s: &mut SessionState, v: &Value, ts: Option<chrono::DateTime<chron
         s.end_turn(TurnEnd::Aborted, ts, "interrupted by user");
         return;
     }
+    // The summary written by context compaction is a user record, but nobody typed it.
+    if v.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
     let mut human: Vec<String> = Vec::new();
     for t in texts {
         if t.trim_start().starts_with("[Request interrupted by user") {
             s.end_turn(TurnEnd::Aborted, ts, "interrupted by user");
             return;
         }
-        if let Some(h) = human_text(t) {
-            human.push(h);
+        match claude_project::envelope(t) {
+            Some(e) => apply_envelope(s, e, ts),
+            None => human.extend(human_text(t)),
         }
     }
     if !human.is_empty() {
         s.human_message(&human.join("\n"), ts);
     }
+}
+
+fn has_envelope(v: &Value) -> bool {
+    let is = |t: &str| claude_project::envelope(t).is_some();
+    match &v["message"]["content"] {
+        Value::String(t) => is(t),
+        Value::Array(blocks) => blocks.iter().filter_map(|b| str_at(b, &["text"])).any(is),
+        _ => false,
+    }
+}
+
+/// Applies a project-thread envelope. A thread can be woken with its opening message after a newer
+/// one was already relayed, so an older message never replaces a newer one.
+fn apply_envelope(s: &mut SessionState, envelope: &str, ts: Option<chrono::DateTime<chrono::Utc>>) {
+    s.project_thread.reply_posted = false;
+    let Some(r) = claude_project::request(envelope) else {
+        return;
+    };
+    if r.by_user {
+        if r.sent_at.is_some() && r.sent_at < s.project_thread.request_at {
+            s.start_turn(ts, "human message");
+            return;
+        }
+        s.project_thread.request_at = r.sent_at.or(s.project_thread.request_at);
+        if std::mem::take(&mut s.project_thread.title_from_note) && s.title_rank == 0 {
+            s.title = None;
+        }
+    } else if s.title.is_none() {
+        s.project_thread.title_from_note = true;
+    }
+    s.human_message(&r.text, ts);
 }
 
 fn apply_assistant(s: &mut SessionState, v: &Value, ts: Option<chrono::DateTime<chrono::Utc>>) {
@@ -268,7 +309,8 @@ fn apply_assistant(s: &mut SessionState, v: &Value, ts: Option<chrono::DateTime<
             match str_at(b, &["type"]) {
                 Some("text") => {
                     if let Some(t) = str_at(b, &["text"]) {
-                        if !t.trim().is_empty() {
+                        // After a posted reply, closing text in the same turn stays private.
+                        if !t.trim().is_empty() && !s.project_thread.reply_posted {
                             s.assistant_text(t);
                         }
                     }
@@ -277,6 +319,11 @@ fn apply_assistant(s: &mut SessionState, v: &Value, ts: Option<chrono::DateTime<
                     let id = str_at(b, &["id"]).unwrap_or_default().to_string();
                     let name = str_at(b, &["name"]).unwrap_or("tool");
                     s.tool_start(id, name, &tool_input_summary(&b["input"]), ts);
+                    if let Some(t) = claude_project::posted_reply(name, &b["input"]) {
+                        s.assistant_text(t);
+                        s.project_thread.reply_posted = true;
+                    }
+                    set_title(s, claude_project::renamed_title(name, &b["input"]), 3);
                 }
                 Some("thinking") => {
                     if let Some(t) = str_at(b, &["thinking"]) {

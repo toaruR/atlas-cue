@@ -30,7 +30,7 @@ impl Engine {
                 let diagnostics: Vec<Diagnostic> =
                     s.diagnostics.iter().map(|(code, count)| Diagnostic { code: code.clone(), count: *count }).collect();
                 let partial = s.truncated_scan || s.degraded || s.diagnostics.contains_key("unknown_thread_source");
-                let title = self.thread_names.get(&tf.source).and_then(|c| c.2.get(&s.native_id)).cloned().or_else(|| s.title.clone());
+                let title = self.thread_name(tf.source, s).map(str::to_string).or_else(|| s.title.clone());
                 let last_active = s.last_active(mtime);
                 let open_tool = s.open_tools.last().map(|t| ActiveTool {
                     name: t.name.clone(),

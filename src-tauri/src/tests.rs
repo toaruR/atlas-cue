@@ -693,6 +693,79 @@ fn antigravity_session(root: &Path, project: &Path) {
 }
 
 #[test]
+fn claude_app_project_threads_give_request_reply_and_name() {
+    let data = tempfile::tempdir().unwrap();
+    let project = data.path().join("project");
+    let cloud_only = data.path().join("cloud-only");
+    let claude = data.path().join("claude");
+    let app = data.path().join("Claude");
+    let spaces = app.join("local-agent-mode-sessions/org/acct");
+    let names = app.join("claude-code-sessions/org/acct");
+    for path in [&claude, &spaces, &names] {
+        fs::create_dir_all(path).unwrap();
+    }
+    repository(&project);
+    repository(&cloud_only);
+    let timestamp = Utc::now().to_rfc3339();
+    let lines = [
+        json!({"timestamp": timestamp, "type": "user", "sessionId": "thread", "cwd": project,
+            "message": {"role": "user", "content":
+                "<wake reason=\"mention\"><message from=\"human\" id=\"m\">THREAD_REQUEST</message></wake>"}}),
+        json!({"timestamp": timestamp, "type": "assistant", "sessionId": "thread",
+            "message": {"role": "assistant", "stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": "t", "name": "mcp__hearthbot__post_message",
+                    "input": {"text": "THREAD_REPLY"}}]}}),
+    ];
+    fs::write(
+        claude.join("thread.jsonl"),
+        lines.map(|line| format!("{line}\n")).concat(),
+    )
+    .unwrap();
+    fs::write(
+        names.join("local_1.json"),
+        json!({"cliSessionId": "thread", "title": "THREAD_NAME",
+            "remoteControlSpawn": {"projectThreadChild": true}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        spaces.join("remote-session-spaces.json"),
+        json!({"entries": [{"sessionId": "session_cloud", "folders": [cloud_only]}]}).to_string(),
+    )
+    .unwrap();
+    let sources = || {
+        [
+            ("claude-local", claude.clone()),
+            ("claude-app-remote", app.join("local-agent-mode-sessions")),
+        ]
+        .map(|(id, root)| SourceConfig {
+            id: id.into(),
+            agent: Agent::ClaudeCode,
+            root,
+        })
+        .to_vec()
+    };
+
+    // A cloud session has no local transcript, so it does not register its folder.
+    let found = discovery::scan(sources(), None, &[]);
+    assert_eq!(found.observations.len(), 1);
+    assert_eq!(found.observations[0].name, "project");
+
+    let store = Store::open(&data.path().join("test.sqlite")).unwrap();
+    store.import(&found.observations, None).unwrap();
+    let registered = store.dashboard().unwrap().projects.pop().unwrap();
+    let evidence = evidence::collect(
+        store.project(&registered.id).unwrap(),
+        &mut discovery::recent_engine(sources()),
+        false,
+    );
+    let session = &serde_json::to_value(&evidence).unwrap()["sessions"][0];
+    assert_eq!(session["title"], "THREAD_NAME");
+    assert_eq!(session["lastUserMessage"], "THREAD_REQUEST");
+    assert_eq!(session["lastAssistantMessage"], "THREAD_REPLY");
+}
+
+#[test]
 fn four_providers_enrich_one_durable_project() {
     let data = tempfile::tempdir().unwrap();
     let workspace = data.path().join("workspace");

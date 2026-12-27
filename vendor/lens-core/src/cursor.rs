@@ -1,4 +1,4 @@
-//! Cursor / Grok Build desktop keeps all local conversations in one SQLite database.
+//! Cursor desktop keeps all local conversations in one SQLite database.
 //! JSONL transcripts can lag until a turn ends. Read the live index in a single snapshot.
 
 use crate::model::SessionKind;
