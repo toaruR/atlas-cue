@@ -13,7 +13,8 @@ __pycache__/
 .codex/config.toml
 .codex/agents/
 .codex/hooks/
-.agents/skills/
+.agents/skills/*
+!.agents/skills/atlas-task-manager/
 .agents/agents/
 .agents/mcp_config.json
 .mcp.json

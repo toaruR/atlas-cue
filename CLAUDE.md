@@ -61,6 +61,10 @@ The following protocol applies **ONLY during `strict-goal` workflows** (e.g., re
 `verification-promote` が有効な移植先では、通常作業中に同じ失敗を二度目に観測したら `verification-promote` として分類を開始する。
 <!-- knowledge-kit:end section=recording-rules -->
 
+## AtlasCue の進捗同期
+
+実装・調査・検証などの最初の作業依頼を受けたら、着手前に `.agents/skills/atlas-task-manager/SKILL.md` の「作業の進捗を同期する」に従い、登録パスで案件を照合して残タスクを引き継ぐか新規登録する。節目と返答前に新しい進捗を同期し、ユーザーが指定した対象や読み取り専用・同期停止の指示を優先する。
+
 <!-- knowledge-kit:begin section=gotchas version=1.22.0 -->
 ## ハマりポイント
 
@@ -81,4 +85,5 @@ The following protocol applies **ONLY during `strict-goal` workflows** (e.g., re
 - **Antigravity の DB パスに `#` があると SQLite の URI 解釈でパスが途中で切れる。** 同梱の `lens-core/src/agy.rs` では OS のパスを直接渡し、読み取り専用フラグで開く。上流更新時は `four_providers_enrich_one_durable_project` で確認する。
 - README 用スクショは `ATLAS_CUE_DATA_DIR` に加えて `WEBVIEW2_USER_DATA_FOLDER` も隔離フォルダーにして起動する。WebView2 のデータは実環境と共有され、`localStorage` に保存した絞り込みや検索語がそのまま写る。`mouse_event` などの合成クリックは WebView に届かず、UI 操作で戻すことはできない。
 - **WSL の UNC パスに `lens_core::project::display_path` を使うと表示名に変わり、Git 判定に失敗する。** ファイル操作には `discovery::filesystem_path` を使い、ディストリビューション名より後の大文字・小文字を保持する。
+- `atlas-cue.exe` に `--help` はなく、付けて実行するとアプリ本体が起動して終了しない。CLI の引数はソースか README で確認する。
 - **`discovery::local_sources` から `claude-app-remote` を外すと、Claude アプリのスレッド名が読めなくなる。** `lens-core` はこの検出元の親フォルダーから `claude-code-sessions` を探す。クラウドセッション自体は `refresh_sessions` で除く。`claude_app_project_threads_give_request_reply_and_name` で確認する。
