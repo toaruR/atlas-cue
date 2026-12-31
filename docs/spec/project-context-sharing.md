@@ -80,7 +80,7 @@ stateDiagram-v2
 
 ### MCP で完了候補を登録する
 
-1. `get_project_context` で対象のプロジェクトを取得する。`taskReview.active` は `remainingTasks` と同じ順序で並ぶ。各項目に `id`、`title`、`candidate` がある。候補のない項目の `candidate` は `null`。
+1. `get_project_context` で対象のプロジェクトを取得する。候補の有無だけ分かればよい場合は [`view: "tasks"`](#タスク操作用の軽量表示) を使う。`taskReview.active` は `remainingTasks` と同じ順序で並ぶ。各項目に `id`、`title`、`candidate` がある。候補のない項目の `candidate` は `null`。
 2. `--mcp-enrich` の `propose_task_completion` に、そのタスクの ID とプロジェクトの更新日時を渡す。確認した範囲と結果を具体的に書く。対象外の検証は未実施と記す。
 
 ```json
@@ -107,6 +107,23 @@ stateDiagram-v2
 - ローカル stdio MCP に対応するクライアントでは `atlas-cue.exe --mcp <projects.json の絶対パス>` を登録する。`get_project_context` は呼び出しごとにそのファイルを読み、引数なしなら全件、`projectId` を指定すると一致する一件を返す。応答は元の JSON と同じ形式で、テキストコンテンツとして返す。ファイルが未生成・破損している場合や指定 ID が存在しない場合はツールエラーを返す。
 
 MCP プロセスの読み取り対象は起動時の引数で指定したファイルに固定する。アプリの GUI を開かずに最後の書き出しを読める。会話本文、連動コマンド、連携用の認証情報は書き出し項目に含めない。
+
+### タスク操作用の軽量表示
+
+両モードの `get_project_context` に `view: "tasks"` を渡すと、案件の照合、残タスクの更新、完了候補の登録に必要な項目だけを返す。`projectId` の有無はどちらでもよい。
+
+```json
+{"view":"tasks","exportedAt":"...","projects":[{
+  "id":"...","name":"発注管理","path":"D:\\work\\orders","status":"in_progress","updatedAt":"...",
+  "remainingTasks":[{"title":"レビューを依頼する","importance":"medium","priority":1}],
+  "taskReview":{"active":[{"id":"...","title":"レビューを依頼する","pendingApproval":false}]}
+}]}
+```
+
+- `remainingTasks` は通常の応答と同じ形式・順序の全件で、そのまま `update_project` の全件置換に使える。`taskReview.active` も同じ順序で並ぶ。
+- `pendingApproval` は承認待ちの完了候補があれば `true`。候補の根拠とリンクは返さない。
+- `progress` などの文章項目、完了履歴、`statusDefinitions` は省く。必要なときは `view` を外す。`view` に `tasks` 以外を渡すと `Invalid tool arguments` で拒否する。
+- `view` に未対応の旧版も同じエラーを返す。その場合は `view` を外して呼び直す。
 
 ## デスクトップ通知
 

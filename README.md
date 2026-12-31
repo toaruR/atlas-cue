@@ -77,7 +77,7 @@ Auto-registration stores only the folder, detection source, and last activity ti
 | Tool | What it does |
 |---|---|
 | `get_project_briefing` | Lists goals, progress, next steps, the top remaining task and missing fields, most recent changes first. Use `{"sort":"priority"}` to rank projects by priority. SQLite mode also shows the latest handoff. |
-| `get_project_context` | Returns project information: all projects with no arguments, or one project when given a `projectId`. |
+| `get_project_context` | Returns project information: all projects with no arguments, or one project when given a `projectId`. Add `{"view":"tasks"}` to get only what is needed to match folders and work with remaining tasks, without progress text or completion history. |
 | `get_project_handoffs` | Reads a project's reports, questions and replies, newest first. |
 | `append_project_handoff` | Records a summary, verification, blocker, next step, question or reply while preserving the project's fields. |
 | `create_project` | Registers a folder you ask to add. It must already contain a Git repository, directly or in a direct child. It does not initialize Git or run linked commands, and it refuses folders you removed from the ledger. |

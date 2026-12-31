@@ -637,3 +637,196 @@ fn database_mcp_updates_only_requested_fields_and_checks_the_revision() {
     assert_eq!(context["projects"][0]["goal"], "同時編集");
     process.finish();
 }
+
+#[test]
+fn task_view_runs_the_sync_flow_without_returning_progress_or_history() {
+    const MARKER: &str = "長い進捗の記録。";
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("atlas-cue.sqlite3");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let mut writer = McpProcess::start("--mcp-enrich", &db);
+    // The first response confirms that the tables exist.
+    let schema = writer.request(1, "tools/list", json!({}));
+    let progress = MARKER.repeat(500);
+    for id in ["p", "other"] {
+        let folder = directory.path().join(id);
+        fs::create_dir_all(folder.join(".git/objects")).unwrap();
+        fs::write(folder.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        conn.execute(
+            "INSERT INTO projects(id,name,path,progress,next_step,goal,status,remaining_tasks,updated_at)
+             VALUES(?1,?1,?2,?3,?3,?3,1,?4,1)",
+            [
+                id,
+                folder.to_str().unwrap(),
+                &progress,
+                r#"[{"title":"既存","importance":"high","priority":1},{"title":"未設定"}]"#,
+            ],
+        )
+        .unwrap();
+    }
+    let history = json!({"active":[], "history":[{"taskId":"done","task":{"title":"済み"},
+        "evidence":{"note":MARKER},"completedAt":1,"confirmedBy":"x","reopenedAt":null,
+        "position":0,"revision":1}]});
+    conn.execute(
+        "INSERT INTO project_task_reviews(project_id,state) VALUES('p',?1)",
+        [history.to_string()],
+    )
+    .unwrap();
+
+    assert_eq!(
+        schema["result"]["tools"][0]["inputSchema"]["properties"]["view"]["enum"],
+        json!(["tasks"])
+    );
+    for view in [json!("full"), json!(""), json!(1), Value::Null] {
+        let response = writer.call(2, "get_project_context", json!({"view":view}));
+        assert_eq!(response["error"]["code"], -32602);
+    }
+    let missing = writer.call(
+        3,
+        "get_project_context",
+        json!({"projectId":"missing","view":"tasks"}),
+    );
+    assert_eq!(missing["result"]["isError"], true);
+
+    // Runs one sync from folder matching to proposal and returns each response's bytes.
+    let mut sync = |project: &str, compact: bool| {
+        let mut sizes: Vec<(&str, usize)> = Vec::new();
+        let read = |id: Option<&str>| {
+            let mut args = json!({});
+            if let Some(id) = id {
+                args["projectId"] = json!(id);
+            }
+            if compact {
+                args["view"] = json!("tasks");
+            }
+            args
+        };
+        let mut call = |step: &'static str, tool: &str, args: Value| {
+            let response = writer.call(4, tool, args);
+            let text = response["result"]["content"][0]["text"].as_str().unwrap();
+            sizes.push((step, text.len()));
+            assert_eq!(
+                text.contains(MARKER),
+                !compact && tool == "get_project_context",
+                "{step}"
+            );
+            content(response)
+        };
+
+        let all = call("list", "get_project_context", read(None));
+        let folder = directory.path().join(project);
+        let matched: Vec<_> = all["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["path"] == folder.to_str().unwrap())
+            .collect();
+        assert_eq!(matched.len(), 1);
+        let id = matched[0]["id"].as_str().unwrap();
+        assert_eq!(id, project);
+
+        let before = call("read", "get_project_context", read(Some(id)));
+        let before = &before["projects"][0];
+        assert_eq!(before, matched[0]);
+        assert_eq!(before["status"], "in_progress");
+        let mut tasks = before["remainingTasks"].clone();
+        assert_eq!(
+            tasks,
+            json!([
+                {"title":"既存","importance":"high","priority":1},
+                {"title":"未設定","importance":null,"priority":null}
+            ])
+        );
+        let reused = before["taskReview"]["active"][0]["id"].clone();
+        tasks.as_array_mut().unwrap().push(json!({"title":"新規"}));
+        let update = json!({"projectId":id,"expectedUpdatedAt":before["updatedAt"],
+            "updates":{"remainingTasks":tasks}});
+        call("register", "update_project", update.clone());
+
+        let after = call("reread", "get_project_context", read(Some(id)));
+        let after = &after["projects"][0];
+        let active = &after["taskReview"]["active"];
+        assert_eq!(active[0]["id"], reused);
+        assert_eq!(active[2]["title"], "新規");
+        assert_eq!(after["remainingTasks"].as_array().unwrap().len(), 3);
+
+        let reports = call(
+            "handoffs",
+            "get_project_handoffs",
+            json!({"projectId":id,"limit":3}),
+        );
+        assert_eq!(reports["updatedAt"], after["updatedAt"]);
+        call(
+            "report",
+            "append_project_handoff",
+            json!({"projectId":id,"expectedUpdatedAt":reports["updatedAt"],
+                "entry":{"author":"test","summary":"「新規」: 実装済み"}}),
+        );
+        let latest = call("before proposal", "get_project_context", read(Some(id)));
+        let proposal = json!({"projectId":id,"taskId":active[2]["id"],
+            "expectedUpdatedAt":latest["projects"][0]["updatedAt"],"note":"テスト成功"});
+        call("propose", "propose_task_completion", proposal);
+        let last = call("confirm", "get_project_context", read(Some(id)));
+        if compact {
+            let pending: Vec<_> = last["projects"][0]["taskReview"]["active"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["pendingApproval"].as_bool().unwrap())
+                .collect();
+            assert_eq!(pending, [false, false, true]);
+        }
+
+        // The revision read before registration is now stale.
+        let conflict = writer.call(5, "update_project", update);
+        assert_eq!(conflict["result"]["isError"], true);
+        let total: usize = sizes.iter().map(|(_, size)| size).sum();
+        println!("compact={compact} total={total} {sizes:?}");
+        total
+    };
+    let compact = sync("p", true);
+    let full = sync("other", false);
+    assert!(compact * 5 < full, "{compact} / {full}");
+
+    let args = json!({"projectId":"p"});
+    let detail = content(writer.call(6, "get_project_context", args.clone()));
+    let entry = &detail["projects"][0];
+    assert_eq!(detail["schemaVersion"], 2);
+    assert!(detail["statusDefinitions"].is_object());
+    assert_eq!(entry["progress"], progress);
+    assert_eq!(entry["taskReview"]["history"][0]["taskId"], "done");
+    assert_eq!(
+        entry["taskReview"]["active"][2]["candidate"]["note"],
+        "テスト成功"
+    );
+    let mut args = args;
+    args["view"] = json!("tasks");
+    let light = content(writer.call(7, "get_project_context", args.clone()));
+    let bytes = |value: &Value| value.to_string().len();
+    println!(
+        "same project: full={} compact={}",
+        bytes(&detail),
+        bytes(&light)
+    );
+    let mut keys: Vec<_> = light["projects"][0].as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "id",
+            "name",
+            "path",
+            "remainingTasks",
+            "status",
+            "taskReview",
+            "updatedAt"
+        ]
+    );
+    assert!(light["projects"][0]["taskReview"]["history"].is_null());
+
+    let mut reader = McpProcess::start("--mcp", &directory.path().join("projects.json"));
+    let exported = content(reader.call(8, "get_project_context", args));
+    assert_eq!(exported["projects"], light["projects"]);
+    reader.finish();
+    writer.finish();
+}
