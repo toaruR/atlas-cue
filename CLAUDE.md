@@ -87,3 +87,4 @@ The following protocol applies **ONLY during `strict-goal` workflows** (e.g., re
 - **WSL の UNC パスに `lens_core::project::display_path` を使うと表示名に変わり、Git 判定に失敗する。** ファイル操作には `discovery::filesystem_path` を使い、ディストリビューション名より後の大文字・小文字を保持する。
 - `atlas-cue.exe` に `--help` はなく、付けて実行するとアプリ本体が起動して終了しない。CLI の引数はソースか README で確認する。
 - **`discovery::local_sources` から `claude-app-remote` を外すと、Claude アプリのスレッド名が読めなくなる。** `lens-core` はこの検出元の親フォルダーから `claude-code-sessions` を探す。クラウドセッション自体は `refresh_sessions` で除く。`claude_app_project_threads_give_request_reply_and_name` で確認する。
+- `npm run tauri build` は `src-tauri/Cargo.toml` の `tauri` と `tauri-build` を `{ version = "2", features = [] }` に書き換える。コミット前に差分を確認し、`"2"` に戻す。
